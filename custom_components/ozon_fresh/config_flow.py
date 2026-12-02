@@ -22,7 +22,7 @@ def _schema(defaults=None):
                 CONF_BRIDGE_URL,
                 default=defaults.get(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL),
             ): str,
-            vol.Required(CONF_API_TOKEN, default=defaults.get(CONF_API_TOKEN, "")): str,
+            vol.Required(CONF_API_TOKEN, default=defaults.get(CONF_API_TOKEN, "")): vol.All(str, vol.Length(min=40)),
             vol.Optional(
                 CONF_REGION,
                 default=defaults.get(CONF_REGION, DEFAULT_REGION),
