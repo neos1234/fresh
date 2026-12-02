@@ -16,7 +16,7 @@ from starlette.routing import Route
 import uvicorn
 
 from ozon_mcp.dependencies import run_blocking
-from ozon_mcp.services import catalog, favorites, session
+from ozon_mcp.services import cart, catalog, favorites, session
 
 _LOGGER = logging.getLogger("ozon_fresh_bridge")
 _DATA = Path("/data")
@@ -174,6 +174,27 @@ async def search_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def add_cart_route(request: Request):
+    """Add explicitly selected SKUs to the cart; checkout stays disabled."""
+    try:
+        body = await request.json()
+        items = body.get("items", [])
+        if not isinstance(items, list) or not 1 <= len(items) <= 100:
+            return JSONResponse({"error": "items должен содержать от 1 до 100 товаров"}, status_code=400)
+        results = []
+        for item in items:
+            sku = str(item.get("sku", "")).strip()
+            quantity = item.get("quantity")
+            if not sku.isdigit() or not isinstance(quantity, int) or not 1 <= quantity <= 99:
+                return JSONResponse({"error": "Для каждого товара нужны числовой SKU и количество от 1 до 99"}, status_code=400)
+            result = await run_blocking(lambda s=sku, q=quantity: cart.set_cart_quantity(s, q))
+            results.append({"sku": sku, **_dump(result)})
+        return JSONResponse({"items": results, "count": len(results), "order_placed": False})
+    except Exception as err:
+        _LOGGER.warning("Ozon cart update failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
 async def match_route(request: Request):
     try:
         body = await request.json()
@@ -264,6 +285,7 @@ internal_app = Starlette(routes=[
     Route("/api/favorites", favorites_route, methods=["GET"]),
     Route("/api/search", search_route, methods=["POST"]),
     Route("/api/match", match_route, methods=["POST"]),
+    Route("/api/cart/add", add_cart_route, methods=["POST"]),
     Route("/health", health, methods=["GET"]),
 ])
 
