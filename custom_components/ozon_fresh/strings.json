@@ -1,0 +1,16 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ozon Fresh",
+        "description": "Настройка интеграции. Подключение API пока не реализовано.",
+        "data": {
+          "region": "Регион доставки"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Интеграция уже настроена."
+    }
+  }
+}
