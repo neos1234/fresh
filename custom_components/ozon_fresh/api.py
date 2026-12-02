@@ -54,6 +54,10 @@ class OzonFreshApi:
         """Match shopping-list names against favorites, then rated catalog results."""
         return await self._request("/api/match", payload={"items": items})
 
+    async def async_product_details(self, sku: str) -> dict:
+        """Read a product card and its pack/variant characteristics."""
+        return await self._request(f"/api/product/{sku}")
+
     async def async_add_to_cart(self, items: list[dict]) -> dict:
         """Add only explicitly selected product SKUs to the cart."""
         return await self._request("/api/cart/add", payload={"items": items})
