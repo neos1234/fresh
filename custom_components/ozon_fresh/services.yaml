@@ -1,21 +1,22 @@
 preview_shopping_list:
   name: Предпросмотр списка покупок
-  description: Пока недоступно — API Ozon Fresh ещё не подключён.
+  description: Читает незавершённые позиции из выбранного списка Home Assistant. Не обращается к Ozon и не меняет корзину.
   fields:
-    list_id:
+    entity_id:
       name: Список покупок
-      description: Необязательный идентификатор списка Shopping List.
-      required: false
+      description: Выберите todo-сущность, например стандартный todo.shopping_list.
+      required: true
       selector:
-        text:
+        entity:
+          domain: todo
 
 add_selected_to_cart:
   name: Добавить выбранное в корзину
-  description: Пока недоступно — API Ozon Fresh ещё не подключён.
+  description: Недоступно до проверки авторизации и API Ozon Fresh. Корзина не изменяется.
   fields:
     items:
       name: Выбранные товары
-      description: Будут добавлены только после реализации API и подтверждения.
+      description: Пока не используется.
       required: true
       selector:
         object:
