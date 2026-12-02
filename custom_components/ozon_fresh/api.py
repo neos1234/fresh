@@ -54,8 +54,6 @@ class OzonFreshApi:
         """Match shopping-list names against favorites, then rated catalog results."""
         return await self._request("/api/match", payload={"items": items})
 
-    async def async_add_to_cart(self, items: list[dict]) -> None:
-        """Cart changes are deliberately disabled in this release."""
-        raise HomeAssistantError(
-            "Добавление в корзину пока отключено. Предпросмотр не изменил корзину."
-        )
+    async def async_add_to_cart(self, items: list[dict]) -> dict:
+        """Add only explicitly selected product SKUs to the cart."""
+        return await self._request("/api/cart/add", payload={"items": items})
