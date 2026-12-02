@@ -23,3 +23,15 @@ add_to_cart:
           quantity: 1
       selector:
         object:
+
+get_product_details:
+  name: Получить карточку товара Ozon
+  description: Показывает рейтинг, характеристики, фасовку и варианты товара по SKU из предпросмотра.
+  fields:
+    sku:
+      name: SKU товара
+      required: true
+      example: "123456789"
+      selector:
+        text:
+
