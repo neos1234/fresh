@@ -9,3 +9,17 @@ preview_shopping_list:
       selector:
         entity:
           domain: todo
+
+add_to_cart:
+  name: Добавить выбранные товары в корзину Ozon
+  description: Добавляет только переданные SKU и количество. Вызывайте после проверки предпросмотра. Заказ не оформляется.
+  fields:
+    items:
+      name: Товары
+      description: Список объектов с числовым sku и quantity от 1 до 99.
+      required: true
+      example:
+        - sku: "123456789"
+          quantity: 1
+      selector:
+        object:
