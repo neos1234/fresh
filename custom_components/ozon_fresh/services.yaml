@@ -1,0 +1,21 @@
+preview_shopping_list:
+  name: Предпросмотр списка покупок
+  description: Пока недоступно — API Ozon Fresh ещё не подключён.
+  fields:
+    list_id:
+      name: Список покупок
+      description: Необязательный идентификатор списка Shopping List.
+      required: false
+      selector:
+        text:
+
+add_selected_to_cart:
+  name: Добавить выбранное в корзину
+  description: Пока недоступно — API Ozon Fresh ещё не подключён.
+  fields:
+    items:
+      name: Выбранные товары
+      description: Будут добавлены только после реализации API и подтверждения.
+      required: true
+      selector:
+        object:
