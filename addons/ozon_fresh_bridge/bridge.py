@@ -91,6 +91,20 @@ def _normalise(value: str) -> str:
     return " ".join(re.findall(r"[a-zа-яё0-9]+", value.casefold()))
 
 
+def _normalise_phone(value: str) -> str:
+    """Convert common Russian phone formats to the +7XXXXXXXXXX form Ozon expects."""
+    raw = re.sub(r"\\D", "", value)
+    if raw.startswith("8") and len(raw) == 11:
+        raw = "7" + raw[1:]
+    elif raw.startswith("7") and len(raw) == 11:
+        pass
+    elif len(raw) == 10:
+        raw = "7" + raw
+    else:
+        return ""
+    return "+" + raw
+
+
 def _similarity(query: str, title: str | None) -> float:
     left, right = _normalise(query), _normalise(title or "")
     if not left or not right:
@@ -133,6 +147,10 @@ async def login_start(request: Request):
         login = str(body.get("login", "")).strip()
         if not login or len(login) > 80:
             return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
+        if "@" not in login:
+            login = _normalise_phone(login)
+            if not login:
+                return JSONResponse({"error": "Введите российский номер в формате +7XXXXXXXXXX"}, status_code=400)
         channel = await run_blocking(lambda: session.start_login(login))
         return JSONResponse({"ok": True, "login": _dump(channel)})
     except Exception as err:
