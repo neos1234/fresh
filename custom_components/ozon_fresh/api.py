@@ -15,25 +15,44 @@ class OzonFreshApi:
         self._base_url = base_url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {api_token}"}
 
-    async def async_preview_items(self, items: list[str]) -> dict:
-        """Match shopping-list names against favorites, then rated catalog results."""
+    async def _request(self, path: str, *, payload: dict | None = None) -> dict:
         try:
-            async with self._session.post(
-                f"{self._base_url}/api/match",
-                json={"items": items},
-                headers=self._headers,
-                timeout=aiohttp.ClientTimeout(total=120),
-            ) as response:
-                payload = await response.json(content_type=None)
+            if payload is None:
+                request = self._session.get(
+                    f"{self._base_url}{path}",
+                    headers=self._headers,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                )
+            else:
+                request = self._session.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers=self._headers,
+                    timeout=aiohttp.ClientTimeout(total=120),
+                )
+            async with request as response:
+                result = await response.json(content_type=None)
                 if response.status >= 400:
                     raise HomeAssistantError(
-                        payload.get("error", f"Bridge returned HTTP {response.status}")
+                        result.get("error", f"Bridge returned HTTP {response.status}")
                     )
-                return payload
+                return result
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 "Не удалось связаться с Ozon Fresh Bridge. Проверьте аддон, внутренний адрес и API-токен."
             ) from err
+
+    async def async_status(self) -> dict:
+        """Read the Ozon account session status."""
+        return await self._request("/api/status")
+
+    async def async_favorites(self) -> dict:
+        """Read the account favorites."""
+        return await self._request("/api/favorites")
+
+    async def async_preview_items(self, items: list[str]) -> dict:
+        """Match shopping-list names against favorites, then rated catalog results."""
+        return await self._request("/api/match", payload={"items": items})
 
     async def async_add_to_cart(self, items: list[dict]) -> None:
         """Cart changes are deliberately disabled in this release."""
