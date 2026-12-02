@@ -1,10 +1,10 @@
 preview_shopping_list:
   name: Предпросмотр списка покупок
-  description: Читает незавершённые позиции из выбранного списка Home Assistant. Не обращается к Ozon и не меняет корзину.
+  description: Читает незавершённые позиции To-do и подбирает кандидатов Ozon. Сначала проверяет избранное, затем ищет по рейтингу. Корзина не изменяется.
   fields:
     entity_id:
       name: Список покупок
-      description: Выберите todo-сущность, например стандартный todo.shopping_list.
+      description: Выберите todo-сущность, например todo.shopping_list.
       required: true
       selector:
         entity:
