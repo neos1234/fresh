@@ -2,7 +2,6 @@
 
 import asyncio
 import hmac
-import json
 import logging
 import secrets
 from difflib import SequenceMatcher
@@ -10,7 +9,6 @@ from pathlib import Path
 import re
 
 from starlette.applications import Starlette
-from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 import uvicorn
@@ -174,6 +172,19 @@ async def search_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def product_route(request):
+    """Read the full product card, including variants and characteristics."""
+    sku = str(request.path_params.get("sku", "")).strip()
+    if not sku.isdigit():
+        return JSONResponse({"error": "SKU должен содержать только цифры"}, status_code=400)
+    try:
+        product = await run_blocking(lambda: catalog.product_details(sku))
+        return JSONResponse(_dump(product))
+    except Exception as err:
+        _LOGGER.warning("Ozon product details failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
 async def add_cart_route(request: Request):
     """Add explicitly selected SKUs to the cart; checkout stays disabled."""
     try:
@@ -285,6 +296,7 @@ internal_app = Starlette(routes=[
     Route("/api/favorites", favorites_route, methods=["GET"]),
     Route("/api/search", search_route, methods=["POST"]),
     Route("/api/match", match_route, methods=["POST"]),
+    Route("/api/product/{sku:str}", product_route, methods=["GET"]),
     Route("/api/cart/add", add_cart_route, methods=["POST"]),
     Route("/health", health, methods=["GET"]),
 ])
