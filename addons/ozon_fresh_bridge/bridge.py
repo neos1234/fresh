@@ -54,7 +54,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p>Авторизация обычного покупательского аккаунта Ozon. SMS-код вводится только в этом окне Home Assistant.</p>
 <section><h2>1. Авторизация</h2>
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
-<form id="otp" hidden><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
+<form id="otp"><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
 <p id="status">Проверка сессии…</p></section>
 <section><h2>2. Избранное</h2><button id="fav">Загрузить избранное</button><pre id="favorites">Пока не загружено</pre></section>
 <section><h2>3. Поиск товара</h2><form id="search"><input name="q" placeholder="Например, молоко 3.2%" required><button>Найти</button></form><pre id="results">Введите запрос</pre></section>
@@ -70,7 +70,7 @@ const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');show('status',d.signed_in?'Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'):'Не авторизован. '+(d.detail||''));}catch(e){show('status',e.message)}}
-$('login').onsubmit=async e=>{e.preventDefault();try{const d=await api('api/login/start',{login:e.target.login.value});$('otp').hidden=false;show('status','Ozon запросил одноразовый код ('+d.channel+'). Проверьте SMS.');}catch(x){show('status',x.message)}};
+$('login').onsubmit=async e=>{e.preventDefault();$('otp').hidden=false;show('status','Запрашиваю код. Если SMS уже пришла, введите его в поле ниже.');try{const d=await api('api/login/start',{login:e.target.login.value});show('status','Ozon запросил код ('+d.channel+'). Введите его в поле ниже.');}catch(x){show('status',x.message+' Если код уже пришёл, всё равно введите его в поле ниже.')}};
 $('otp').onsubmit=async e=>{e.preventDefault();try{const d=await api('api/login/code',{code:e.target.code.value});$('otp').hidden=true;show('status',d.signed_in?'Вход выполнен.':'Код не принят: '+(d.detail||''));await status()}catch(x){show('status',x.message)}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
