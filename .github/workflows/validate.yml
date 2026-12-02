@@ -34,3 +34,11 @@ jobs:
           PY
       - name: Check whitespace errors
         run: git diff --check
+
+  addon-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Ozon Fresh Bridge (amd64)
+        run: docker buildx build --platform linux/amd64 --file addons/ozon_fresh_bridge/Dockerfile --tag ozon-fresh-bridge:test --load addons/ozon_fresh_bridge
