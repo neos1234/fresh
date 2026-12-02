@@ -8,7 +8,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     DEBIAN_FRONTEND=noninteractive \
     OZON_PROFILE_DIR=/data/profile \
     OZON_PROFILE_BACKUP=/data/profile.backup \
-    OZON_ENABLE_WRITES=0 \
+    OZON_ENABLE_WRITES=1 \
     OZON_ENABLE_ORDERS=0
 
 WORKDIR /app
