@@ -3,14 +3,26 @@
     "step": {
       "user": {
         "title": "Ozon Fresh",
-        "description": "Configure the integration. Ozon Fresh API access is not implemented yet.",
+        "description": "Enter the internal Ozon Fresh Bridge add-on URL and the API token shown in its web UI.",
         "data": {
+          "bridge_url": "Ozon Fresh Bridge internal URL",
+          "api_token": "Bridge API token",
+          "region": "Delivery region (not used yet)"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconnect Ozon Fresh Bridge",
+        "description": "Update the add-on internal URL or API token.",
+        "data": {
+          "bridge_url": "Ozon Fresh Bridge internal URL",
+          "api_token": "Bridge API token",
           "region": "Delivery region"
         }
       }
     },
     "abort": {
-      "already_configured": "This integration is already configured."
+      "already_configured": "This integration is already configured.",
+      "reconfigure_successful": "Connection updated."
     }
   }
 }
