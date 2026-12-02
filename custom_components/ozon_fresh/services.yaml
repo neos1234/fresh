@@ -9,14 +9,3 @@ preview_shopping_list:
       selector:
         entity:
           domain: todo
-
-add_selected_to_cart:
-  name: Добавить выбранное в корзину
-  description: Недоступно до проверки авторизации и API Ozon Fresh. Корзина не изменяется.
-  fields:
-    items:
-      name: Выбранные товары
-      description: Пока не используется.
-      required: true
-      selector:
-        object:
