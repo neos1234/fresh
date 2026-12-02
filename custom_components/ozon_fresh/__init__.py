@@ -75,6 +75,33 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         schema=vol.Schema({vol.Required("entity_id"): cv.entity_id}),
         supports_response=SupportsResponse.ONLY,
     )
+
+    async def async_add_selected_to_cart(call: ServiceCall) -> dict:
+        """Add only explicitly selected SKUs; never place an order."""
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if not entries:
+            raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh.")
+        entry = entries[0]
+        api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
+        result = await api.async_add_to_cart(call.data["items"])
+        return {"result": result, "order_placed": False, "message": "Товары добавлены в корзину, заказ не оформлялся."}
+
+    hass.services.async_register(
+        DOMAIN,
+        "add_to_cart",
+        async_add_selected_to_cart,
+        schema=vol.Schema({
+            vol.Required("items"): vol.All(
+                cv.ensure_list,
+                vol.Length(min=1, max=100),
+                [vol.Schema({
+                    vol.Required("sku"): vol.All(str, vol.Match("^[0-9]{6,}$")),
+                    vol.Required("quantity"): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+                })],
+            )
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
     return True
 
 
