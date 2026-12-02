@@ -4,7 +4,7 @@
   "codeowners": [],
   "config_flow": true,
   "documentation": "https://github.com/neos1234/fresh",
-  "iot_class": "cloud_polling",
+  "iot_class": "local_push",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.1.1"
 }
