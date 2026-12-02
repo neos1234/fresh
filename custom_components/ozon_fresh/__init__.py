@@ -86,6 +86,23 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         result = await api.async_add_to_cart(call.data["items"])
         return {"result": result, "order_placed": False, "message": "Товары добавлены в корзину, заказ не оформлялся."}
 
+    async def async_get_product_details(call: ServiceCall) -> dict:
+        """Fetch Ozon product details for a candidate SKU."""
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if not entries:
+            raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh.")
+        entry = entries[0]
+        api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
+        return await api.async_product_details(call.data["sku"])
+
+    hass.services.async_register(
+        DOMAIN,
+        "get_product_details",
+        async_get_product_details,
+        schema=vol.Schema({vol.Required("sku"): vol.All(str, vol.Match("^[0-9]{6,}$"))}),
+        supports_response=SupportsResponse.ONLY,
+    )
+
     hass.services.async_register(
         DOMAIN,
         "add_to_cart",
