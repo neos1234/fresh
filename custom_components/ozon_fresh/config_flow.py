@@ -3,7 +3,6 @@
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import callback
 
 from .const import (
     CONF_API_TOKEN,
@@ -15,8 +14,25 @@ from .const import (
 )
 
 
+def _schema(defaults=None):
+    defaults = defaults or {}
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_BRIDGE_URL,
+                default=defaults.get(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL),
+            ): str,
+            vol.Required(CONF_API_TOKEN, default=defaults.get(CONF_API_TOKEN, "")): str,
+            vol.Optional(
+                CONF_REGION,
+                default=defaults.get(CONF_REGION, DEFAULT_REGION),
+            ): str,
+        }
+    )
+
+
 class OzonFreshConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle the initial setup."""
+    """Handle initial setup and reconfiguration."""
 
     VERSION = 2
 
@@ -33,12 +49,23 @@ class OzonFreshConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip(),
                 },
             )
+        return self.async_show_form(step_id="user", data_schema=_schema())
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_BRIDGE_URL, default=DEFAULT_BRIDGE_URL): str,
-                vol.Required(CONF_API_TOKEN): str,
-                vol.Optional(CONF_REGION, default=DEFAULT_REGION): str,
-            }
+    async def async_step_reconfigure(self, user_input=None):
+        """Allow existing installations to add or rotate the bridge token."""
+        entry = self._get_reconfigure_entry()
+        if user_input is not None:
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    CONF_REGION: user_input.get(CONF_REGION, DEFAULT_REGION),
+                    CONF_BRIDGE_URL: user_input[CONF_BRIDGE_URL].rstrip("/"),
+                    CONF_API_TOKEN: user_input[CONF_API_TOKEN].strip(),
+                },
+            )
+            await self.hass.config_entries.async_reload(entry.entry_id)
+            return self.async_abort(reason="reconfigure_successful")
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_schema(entry.data),
         )
-        return self.async_show_form(step_id="user", data_schema=schema)
