@@ -71,7 +71,7 @@ async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET'
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');show('status',d.signed_in?'Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'):'Не авторизован. '+(d.detail||''));}catch(e){show('status',e.message)}}
 $('login').onsubmit=async e=>{e.preventDefault();$('otp').hidden=false;show('status','Запрашиваю код. Если SMS уже пришла, введите его в поле ниже.');try{const d=await api('api/login/start',{login:e.target.login.value});show('status','Ozon запросил код ('+d.channel+'). Введите его в поле ниже.');}catch(x){show('status',x.message+' Если код уже пришёл, всё равно введите его в поле ниже.')}};
-$('otp').onsubmit=async e=>{e.preventDefault();try{const d=await api('api/login/code',{code:e.target.code.value});$('otp').hidden=true;show('status',d.signed_in?'Вход выполнен.':'Код не принят: '+(d.detail||''));await status()}catch(x){show('status',x.message)}};
+$('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;}else{show('status','Ozon не принял код: '+(d.detail||'попробуйте запросить новый код'));}}catch(x){show('status','Ошибка подтверждения: '+x.message)}finally{button.disabled=false}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
 $('copy').onclick=async()=>{await navigator.clipboard.writeText(apiToken);$('copy').textContent='Токен скопирован'};
@@ -134,7 +134,7 @@ async def login_start(request: Request):
         if not login or len(login) > 80:
             return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
         channel = await run_blocking(lambda: session.start_login(login))
-        return JSONResponse({"ok": True, "channel": channel})
+        return JSONResponse({"ok": True, "login": _dump(channel)})
     except Exception as err:
         _LOGGER.warning("Ozon login start failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=400)
