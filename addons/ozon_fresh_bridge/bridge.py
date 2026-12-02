@@ -272,6 +272,11 @@ class TokenRequired:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
+            client = scope.get("client")
+            if not client or client[0] != "172.30.32.1":
+                response = JSONResponse({"error": "Home Assistant Core access only"}, status_code=403)
+                await response(scope, receive, send)
+                return
             headers = dict(scope.get("headers", []))
             supplied = headers.get(b"authorization", b"").decode("latin1")
             expected = "Bearer " + _API_TOKEN
