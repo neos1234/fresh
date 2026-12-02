@@ -5,6 +5,7 @@ import logging
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN
@@ -19,7 +20,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         """Read open items from a Home Assistant to-do list."""
         entity_id = call.data["entity_id"]
         if not entity_id.startswith("todo."):
-            raise vol.Invalid("Укажите entity_id списка todo, например todo.shopping_list")
+            raise HomeAssistantError("Укажите entity_id списка todo, например todo.shopping_list")
 
         response = await hass.services.async_call(
             "todo",
@@ -29,7 +30,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             return_response=True,
         )
         if not isinstance(response, dict):
-            raise vol.Invalid("Home Assistant не вернул данные списка покупок")
+            raise HomeAssistantError("Home Assistant не вернул данные списка покупок")
 
         list_data = response.get(entity_id, {})
         raw_items = list_data.get("items", [])
