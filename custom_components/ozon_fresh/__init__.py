@@ -8,7 +8,8 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN
+from .api import OzonFreshApi
+from .const import CONF_API_TOKEN, CONF_BRIDGE_URL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -17,7 +18,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Register integration-wide services."""
 
     async def async_preview_shopping_list(call: ServiceCall) -> dict:
-        """Read open items from a Home Assistant to-do list."""
+        """Read the Home Assistant list and ask the bridge to find Ozon matches."""
         entity_id = call.data["entity_id"]
         if not entity_id.startswith("todo."):
             raise HomeAssistantError("Укажите entity_id списка todo, например todo.shopping_list")
@@ -41,25 +42,35 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 "description": item.get("description"),
             }
             for item in raw_items
-            if item.get("status", "needs_action") == "needs_action"
-            and item.get("summary")
+            if item.get("status", "needs_action") == "needs_action" and item.get("summary")
         ]
+
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if not entries:
+            raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh и подключите Bridge.")
+        entry = entries[0]
+        api = OzonFreshApi(
+            hass,
+            entry.data.get(CONF_BRIDGE_URL, ""),
+            entry.data.get(CONF_API_TOKEN, ""),
+        )
+        matches = await api.async_preview_items([item["summary"] for item in items])
+
         return {
             "entity_id": entity_id,
             "count": len(items),
             "items": items,
-            "ozon_search_performed": False,
+            "matches": matches.get("matches", []),
+            "ozon_search_performed": True,
             "cart_changed": False,
-            "message": "Список прочитан. Поиск и добавление в Ozon Fresh пока не выполнялись.",
+            "message": "Предпросмотр готов. Сначала проверено избранное, затем выполнен поиск по рейтингу. Корзина не изменялась.",
         }
 
     hass.services.async_register(
         DOMAIN,
         "preview_shopping_list",
         async_preview_shopping_list,
-        schema=vol.Schema(
-            {vol.Required("entity_id"): cv.entity_id}
-        ),
+        schema=vol.Schema({vol.Required("entity_id"): cv.entity_id}),
         supports_response=SupportsResponse.ONLY,
     )
     return True
@@ -68,13 +79,17 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up Ozon Fresh from a config entry."""
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {"region": entry.data.get("region", "")}
+    hass.data[DOMAIN][entry.entry_id] = {
+        "region": entry.data.get("region", ""),
+        CONF_BRIDGE_URL: entry.data.get(CONF_BRIDGE_URL, ""),
+        CONF_API_TOKEN: entry.data.get(CONF_API_TOKEN, ""),
+    }
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
-    """Unload a config entry."""
+    """Unload the integration platforms."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, ["sensor"])
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
