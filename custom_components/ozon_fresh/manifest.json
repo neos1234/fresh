@@ -1,0 +1,10 @@
+{
+  "domain": "ozon_fresh",
+  "name": "Ozon Fresh",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/neos1234/fresh",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}
