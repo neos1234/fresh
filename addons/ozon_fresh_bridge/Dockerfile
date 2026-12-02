@@ -1,4 +1,3 @@
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base: latest
 FROM python:3.13-slim
 
 ARG OZON_MCP_COMMIT=5355103457475a75cb9682290221d4a697132f33
@@ -30,5 +29,5 @@ COPY bridge.py /app/bridge.py
 COPY run.sh /app/run.sh
 RUN chmod +x /app/run.sh
 
-EXPOSE 8099
+EXPOSE 8099 8098
 CMD ["/app/run.sh"]
