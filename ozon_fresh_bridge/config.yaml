@@ -1,0 +1,17 @@
+name: Ozon Fresh Bridge
+version: 0.1.2
+slug: ozon_fresh_bridge
+description: Локальная авторизация Ozon по телефону и доступ к избранному и поиску
+url: https://github.com/neos1234/fresh
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:cart-heart
+panel_title: Ozon Fresh
+ports: {}
+ports_description: {}
