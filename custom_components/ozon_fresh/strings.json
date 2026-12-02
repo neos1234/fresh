@@ -3,14 +3,26 @@
     "step": {
       "user": {
         "title": "Ozon Fresh",
-        "description": "Настройка интеграции. Подключение API пока не реализовано.",
+        "description": "Укажите внутренний адрес аддона Ozon Fresh Bridge и API-токен из его веб-интерфейса.",
         "data": {
+          "bridge_url": "Внутренний URL Ozon Fresh Bridge",
+          "api_token": "API-токен Bridge",
+          "region": "Регион доставки (пока не используется)"
+        }
+      },
+      "reconfigure": {
+        "title": "Переподключение Ozon Fresh Bridge",
+        "description": "Обновите внутренний адрес или API-токен аддона.",
+        "data": {
+          "bridge_url": "Внутренний URL Ozon Fresh Bridge",
+          "api_token": "API-токен Bridge",
           "region": "Регион доставки"
         }
       }
     },
     "abort": {
-      "already_configured": "Интеграция уже настроена."
+      "already_configured": "Интеграция уже настроена.",
+      "reconfigure_successful": "Подключение обновлено."
     }
   }
 }
