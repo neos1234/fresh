@@ -22,7 +22,7 @@ _LOGGER = logging.getLogger("ozon_fresh_bridge")
 _DATA = Path("/data")
 _INGRESS_PORT = 8099
 _INTERNAL_PORT = 8098
-_INTERNAL_URL = "http://local-ozon_fresh_bridge:8098"
+_INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
 
 def _load_api_token() -> str:
