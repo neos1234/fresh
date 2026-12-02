@@ -49,6 +49,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         if not entries:
             raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh и подключите Bridge.")
         entry = entries[0]
+        if not entry.data.get(CONF_BRIDGE_URL) or not entry.data.get(CONF_API_TOKEN):
+            raise HomeAssistantError("Откройте настройки интеграции и выберите «Перенастроить», затем вставьте URL и токен из аддона.")
         api = OzonFreshApi(
             hass,
             entry.data.get(CONF_BRIDGE_URL, ""),
