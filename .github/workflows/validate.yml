@@ -1,0 +1,36 @@
+name: Validate Ozon Fresh
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile Python sources
+        run: |
+          python -m compileall -q custom_components/ozon_fresh addons/ozon_fresh_bridge/bridge.py
+      - name: Validate JSON and YAML metadata
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import yaml
+
+          root = Path(".")
+          for path in root.rglob("*.json"):
+              json.loads(path.read_text(encoding="utf-8"))
+          for path in [Path("repository.yaml"), Path("addons/ozon_fresh_bridge/config.yaml")]:
+              yaml.safe_load(path.read_text(encoding="utf-8"))
+          print("JSON/YAML validation passed")
+          PY
+      - name: Check whitespace errors
+        run: git diff --check
