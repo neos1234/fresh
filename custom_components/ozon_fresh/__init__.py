@@ -76,6 +76,14 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry) -> bool:
+    """Migrate existing installations to the bridge-backed config format."""
+    if entry.version == 1:
+        hass.config_entries.async_update_entry(entry, version=2)
+        return True
+    return entry.version == 2
+
+
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     """Set up Ozon Fresh from a config entry."""
     hass.data.setdefault(DOMAIN, {})
