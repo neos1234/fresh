@@ -84,7 +84,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         entry = entries[0]
         api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
         result = await api.async_add_to_cart(call.data["items"])
-        return {"result": result, "order_placed": False, "message": "Товары добавлены в корзину, заказ не оформлялся."}
+        return {"result": result, "order_placed": False, "message": "Ответ Ozon получен. Проверьте результат для каждой позиции; заказ не оформлялся."}
 
     async def async_get_product_details(call: ServiceCall) -> dict:
         """Fetch Ozon product details for a candidate SKU."""
