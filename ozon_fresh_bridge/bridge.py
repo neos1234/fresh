@@ -7,7 +7,6 @@ import json
 import logging
 import secrets
 import time
-from difflib import SequenceMatcher
 from pathlib import Path
 import re
 
@@ -177,13 +176,45 @@ def _normalise_phone(value: str) -> str:
     return raw
 
 
+_MATCH_STOP_WORDS = {
+    "для", "и", "или", "в", "во", "на", "с", "со", "по", "к", "из",
+    "от", "до", "без", "при", "под", "над", "за", "это", "тот",
+}
+
+
+def _content_tokens(value: str) -> set[str]:
+    """Keep product-bearing words; discard short words and common prepositions."""
+    return {
+        token for token in _normalise(value).split()
+        if len(token) >= 3 and token not in _MATCH_STOP_WORDS
+    }
+
+
 def _similarity(query: str, title: str | None) -> float:
-    left, right = _normalise(query), _normalise(title or "")
-    if not left or not right:
+    """Measure query-token coverage, not character resemblance.
+
+    Character-level similarity produced false positives such as matching
+    'оливковое масло для жарки' with 'Подушка для шеи' via the word 'для'.
+    Prefix matching tolerates simple Russian inflections without allowing
+    unrelated products into the favorites shortlist.
+    """
+    query_tokens = _content_tokens(query)
+    title_tokens = _content_tokens(title or "")
+    if not query_tokens or not title_tokens:
         return 0.0
-    a, b = set(left.split()), set(right.split())
-    overlap = len(a & b) / max(1, len(a))
-    return max(SequenceMatcher(None, left, right).ratio(), overlap)
+
+    matched = sum(
+        1 for token in query_tokens
+        if any(
+            token == candidate
+            or (
+                min(len(token), len(candidate)) >= 5
+                and (token.startswith(candidate) or candidate.startswith(token))
+            )
+            for candidate in title_tokens
+        )
+    )
+    return matched / len(query_tokens)
 
 
 async def _status_payload():
@@ -423,7 +454,7 @@ async def match_route(request: Request):
                 key=lambda pair: pair[0],
                 reverse=True,
             )
-            favorite_hits = [item for score, item in ranked if score >= 0.34][:5]
+            favorite_hits = [item for score, item in ranked if score >= 0.5][:5]
             if favorite_hits:
                 output.append({
                     "query": name,
