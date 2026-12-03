@@ -118,7 +118,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p>Авторизация обычного покупательского аккаунта Ozon. SMS-код вводится только в этом окне Home Assistant.</p>
 <section><h2>1. Авторизация</h2>
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
-<form id="otp" hidden><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
+<form id="otp" hidden><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form><button id="retry" hidden type="button">Код не пришёл? Запросить повторно</button>
 <p id="status">Проверка сессии…</p></section>
 <section><h2>2. Избранное</h2><button id="fav">Загрузить избранное</button><pre id="favorites">Пока не загружено</pre></section>
 <section><h2>3. Поиск товара</h2><form id="search"><input name="q" placeholder="Например, молоко 3.2%" required><button>Найти</button></form><pre id="results">Введите запрос</pre></section>
@@ -134,7 +134,8 @@ const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
-$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите код из SMS или письма.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
+$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите код из SMS или письма.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
+$('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
 $('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){show('status',x.message)}finally{button.disabled=false}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
@@ -218,6 +219,7 @@ async def login_start(request: Request):
     try:
         body = await request.json()
         login = str(body.get("login", "")).strip()
+        retry_requested = body.get("retry") is True
         if not login or len(login) > 80:
             return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
         if "@" not in login:
@@ -231,6 +233,16 @@ async def login_start(request: Request):
         async with _LOGIN_LOCK:
             if _LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT >= _LOGIN_PENDING_TTL_SECONDS:
                 _LOGGER.info("Previous Ozon OTP flow expired; allowing a fresh login request")
+                _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
+                _save_login_guard()
+
+            if _LOGIN_PENDING and retry_requested and hmac.compare_digest(_LOGIN_PENDING, login_key):
+                pending_age = time.monotonic() - _LOGIN_PENDING_AT
+                if pending_age < 90:
+                    remaining = max(1, int(90 - pending_age))
+                    return JSONResponse({"error": f"Повторный запрос будет доступен через {remaining} сек."}, status_code=429)
+                _LOGGER.info("Explicit Ozon code resend requested after cooldown")
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
                 _save_login_guard()
