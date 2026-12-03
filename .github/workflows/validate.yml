@@ -16,7 +16,7 @@ jobs:
           python-version: "3.13"
       - name: Compile Python sources
         run: |
-          python -m compileall -q custom_components/ozon_fresh addons/ozon_fresh_bridge/bridge.py
+          python -m compileall -q custom_components/ozon_fresh ozon_fresh_bridge/bridge.py
       - name: Validate JSON and YAML metadata
         run: |
           python -m pip install --quiet pyyaml
@@ -28,7 +28,7 @@ jobs:
           root = Path(".")
           for path in root.rglob("*.json"):
               json.loads(path.read_text(encoding="utf-8"))
-          for path in [Path("repository.yaml"), Path("addons/ozon_fresh_bridge/config.yaml")]:
+          for path in [Path("repository.yaml"), Path("ozon_fresh_bridge/config.yaml")]:
               yaml.safe_load(path.read_text(encoding="utf-8"))
           print("JSON/YAML validation passed")
           PY
@@ -41,4 +41,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Build Ozon Fresh Bridge (amd64)
-        run: docker buildx build --platform linux/amd64 --file addons/ozon_fresh_bridge/Dockerfile --tag ozon-fresh-bridge:test --load addons/ozon_fresh_bridge
+        run: docker buildx build --platform linux/amd64 --file ozon_fresh_bridge/Dockerfile --tag ozon-fresh-bridge:test --load ozon_fresh_bridge
