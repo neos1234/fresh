@@ -311,7 +311,7 @@ async def login_code(request: Request):
                 result = await run_blocking(lambda: session.submit_login_code(code))
             except Exception as err:
                 error_text = str(err)
-                if error_text.startswith("OZON_STEP_PENDING:"):
+                if "OZON_STEP_PENDING:" in error_text:
                     # Keep the same browser challenge alive: Ozon may have
                     # switched from phone OTP to an email/identity step.
                     detail = error_text.split(":", 1)[1].strip()
