@@ -295,14 +295,35 @@ async def login_code(request: Request):
                 return JSONResponse({
                     "error": "Сначала запросите код. Форма подтверждения без активного запроса заблокирована."
                 }, status_code=409)
-            result = await run_blocking(lambda: session.submit_login_code(code))
+            try:
+                result = await run_blocking(lambda: session.submit_login_code(code))
+            except Exception as err:
+                # Ozon explicitly requires a fresh start_login() after a rejected
+                # or expired OTP. Clear the pending flow so the user can request
+                # one new code deliberately; keep the persistent cooldown guard
+                # to suppress rapid duplicate starts.
+                _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
+                _LOGIN_LAST_ATTEMPT = None
+                _LOGIN_LAST_ATTEMPT_AT = 0.0
+                _save_login_guard()
+                _LOGGER.warning("Ozon rejected OTP; a fresh login start is required: %s", err)
+                return JSONResponse({
+                    "error": "Код Ozon не принят. Нажмите «Запросить код» и получите новый код."
+                }, status_code=400)
             payload = _dump(result)
             if result.signed_in:
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
                 _save_login_guard()
                 return JSONResponse(payload)
-            detail = getattr(result, "detail", None) or "Ozon не подтвердил вход. Проверьте код; повторный запрос SMS не выполнялся."
+            detail = getattr(result, "detail", None) or "Код Ozon не принят. Запросите новый код через «Запросить код»."
+            # A negative OTP result invalidates the current challenge.
+            _LOGIN_PENDING = None
+            _LOGIN_PENDING_AT = 0.0
+            _LOGIN_LAST_ATTEMPT = None
+            _LOGIN_LAST_ATTEMPT_AT = 0.0
+            _save_login_guard()
             payload.setdefault("detail", detail)
             payload.setdefault("error", detail)
             return JSONResponse(payload, status_code=400)
