@@ -191,31 +191,29 @@ def _content_tokens(value: str) -> set[str]:
     }
 
 
-def _similarity(query: str, title: str | None) -> float:
-    """Measure query-token coverage, not character resemblance.
+def _token_stem(token: str) -> str:
+    """Remove common Russian inflection endings for product-name matching."""
+    endings = (
+        "иями", "ями", "ами", "ого", "ему", "ому", "ее", "ие",
+        "ый", "ий", "ой", "ая", "яя", "ое", "ее", "ых", "их",
+        "ыми", "ими", "ую", "юю", "ам", "ям", "ом", "ем",
+        "ах", "ях", "ов", "ев", "ей", "ью", "ия", "ья",
+        "ка", "ки", "ку", "ке", "ок", "ек", "а", "я", "ы",
+        "и", "е", "о", "у", "ю", "ь",
+    )
+    for ending in endings:
+        if len(token) - len(ending) >= 4 and token.endswith(ending):
+            return token[:-len(ending)]
+    return token
 
-    Character-level similarity produced false positives such as matching
-    'оливковое масло для жарки' with 'Подушка для шеи' via the word 'для'.
-    Prefix matching tolerates simple Russian inflections without allowing
-    unrelated products into the favorites shortlist.
-    """
-    query_tokens = _content_tokens(query)
-    title_tokens = _content_tokens(title or "")
+
+def _similarity(query: str, title: str | None) -> float:
+    """Measure query-token coverage using Russian word stems, not characters."""
+    query_tokens = {_token_stem(token) for token in _content_tokens(query)}
+    title_tokens = {_token_stem(token) for token in _content_tokens(title or "")}
     if not query_tokens or not title_tokens:
         return 0.0
-
-    matched = sum(
-        1 for token in query_tokens
-        if any(
-            token == candidate
-            or (
-                min(len(token), len(candidate)) >= 5
-                and (token.startswith(candidate) or candidate.startswith(token))
-            )
-            for candidate in title_tokens
-        )
-    )
-    return matched / len(query_tokens)
+    return sum(1 for token in query_tokens if token in title_tokens) / len(query_tokens)
 
 
 async def _status_payload():
