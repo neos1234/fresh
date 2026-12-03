@@ -1,6 +1,6 @@
 preview_shopping_list:
   name: Предпросмотр списка покупок
-  description: Читает незавершённые позиции To-do и подбирает кандидатов Ozon. Сначала проверяет избранное, затем ищет по рейтингу. Корзина не изменяется.
+  description: Читает незавершённые позиции To-do и подбирает кандидатов Ozon. Корзина не изменяется.
   fields:
     entity_id:
       name: Список покупок
@@ -11,16 +11,25 @@ preview_shopping_list:
           domain: todo
 
 add_to_cart:
-  name: Добавить выбранные товары в корзину Ozon
-  description: Добавляет только переданные SKU и количество. Вызывайте после проверки предпросмотра. Заказ не оформляется.
+  name: Добавить один выбранный товар в корзину Ozon
+  description: Добавляет товар по SKU и количеству. Заказ не оформляется.
   fields:
-    items:
-      name: Товары
-      description: Введите YAML-список объектов с sku и quantity (от 1 до 99).
+    sku:
+      name: SKU товара
+      description: SKU из проверенной карточки Ozon.
       required: true
-      example:
-        - sku: "123456789"
-          quantity: 1
+      example: "233647886"
+      selector:
+        text:
+    quantity:
+      name: Количество
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 99
+          mode: box
 
 get_product_details:
   name: Получить карточку товара Ozon
