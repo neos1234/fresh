@@ -161,7 +161,7 @@ async def status_route(request: Request):
 
 async def login_start(request: Request):
     """Start one OTP flow; suppress duplicate clicks and rapid retries."""
-    global _LOGIN_PENDING, _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
+    global _LOGIN_PENDING, _LOGIN_PENDING_AT, _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
     try:
         body = await request.json()
         login = str(body.get("login", "")).strip()
