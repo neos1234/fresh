@@ -1,6 +1,12 @@
 FROM python:3.13-slim
 
+ARG BUILD_VERSION=0.1.17
+ARG BUILD_ARCH=amd64
 ARG OZON_MCP_COMMIT=5355103457475a75cb9682290221d4a697132f33
+
+LABEL io.hass.version="${BUILD_VERSION}" \
+      io.hass.type="app" \
+      io.hass.arch="${BUILD_ARCH}"
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
