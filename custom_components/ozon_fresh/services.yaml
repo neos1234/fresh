@@ -16,13 +16,11 @@ add_to_cart:
   fields:
     items:
       name: Товары
-      description: Список объектов с числовым sku и quantity от 1 до 99.
+      description: Введите YAML-список объектов с sku и quantity (от 1 до 99).
       required: true
       example:
         - sku: "123456789"
           quantity: 1
-      selector:
-        object:
 
 get_product_details:
   name: Получить карточку товара Ozon
@@ -34,4 +32,3 @@ get_product_details:
       example: "123456789"
       selector:
         text:
-
