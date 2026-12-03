@@ -439,6 +439,33 @@ async def add_cart_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def cart_route(request: Request):
+    """Read back the Ozon cart; this never changes selection or places an order."""
+    try:
+        result = await run_blocking(cart.get_cart)
+        return JSONResponse(_dump(result))
+    except Exception as err:
+        _LOGGER.warning("Ozon cart read failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def bought_items_route(request: Request):
+    """Read-only check which SKUs were actually received in completed orders."""
+    try:
+        body = await request.json()
+        skus = body.get("skus", [])
+        if not isinstance(skus, list) or not 1 <= len(skus) <= 100:
+            return JSONResponse({"error": "skus должен содержать от 1 до 100 SKU"}, status_code=400)
+        clean_skus = [str(sku).strip() for sku in skus]
+        if any(not sku.isdigit() for sku in clean_skus):
+            return JSONResponse({"error": "Каждый SKU должен содержать только цифры"}, status_code=400)
+        result = await run_blocking(lambda: catalog.bought_items(skus=clean_skus, scan_orders=50))
+        return JSONResponse(_dump(result))
+    except Exception as err:
+        _LOGGER.warning("Ozon received-items check failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
 async def match_route(request: Request):
     try:
         body = await request.json()
@@ -535,9 +562,8 @@ internal_app = Starlette(routes=[
     Route("/api/search", search_route, methods=["POST"]),
     Route("/api/match", match_route, methods=["POST"]),
     Route("/api/product/{sku:str}", product_route, methods=["GET"]),
-    Route("/api/address", address_status_route, methods=["GET"]),
-    Route("/api/address/suggest", address_suggest_route, methods=["POST"]),
-    Route("/api/fresh/product/{sku:str}", fresh_product_probe_route, methods=["GET"]),
+    Route("/api/cart", cart_route, methods=["GET"]),
+    Route("/api/orders/bought-items", bought_items_route, methods=["POST"]),
     Route("/api/cart/add", add_cart_route, methods=["POST"]),
     Route("/health", health, methods=["GET"]),
 ])
