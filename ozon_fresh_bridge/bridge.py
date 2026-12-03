@@ -7,7 +7,6 @@ import json
 import logging
 import secrets
 import time
-import uuid
 from pathlib import Path
 import re
 
@@ -17,7 +16,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 import uvicorn
 
-from ozon_mcp.dependencies import get_session, run_blocking
+from ozon_mcp.dependencies import run_blocking
 from ozon_mcp.services import cart, catalog, favorites, session
 
 _LOGGER = logging.getLogger("ozon_fresh_bridge")
@@ -120,12 +119,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
 <form id="otp" hidden><label>Код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить SMS-код</button></form><form id="email-otp" hidden><label>Второй код из письма Ozon<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить код из почты</button></form><button id="retry" hidden type="button">Код не пришёл? Запросить повторно</button>
 <p id="status">Проверка сессии…</p></section>
-<section><h2>2. Адрес и проверка Fresh</h2>
-<p>Проверка адреса и карточки товара выполняется только на чтение. Адрес автоматически не меняется, корзина не затрагивается.</p>
-<form id="address-check"><input name="address" value="Чертановская улица, 51к4, Москва" required><button>Проверить адрес</button></form>
-<pre id="address-result">Адрес ещё не проверен</pre>
-<form id="fresh-probe"><input name="sku" value="145923184" inputmode="numeric" required><button>Проверить карточку Fresh</button></form>
-<pre id="fresh-result">Карточка ещё не проверена</pre></section>
+
 <section><h2>2. Избранное</h2><button id="fav">Загрузить избранное</button><pre id="favorites">Пока не загружено</pre></section>
 <section><h2>3. Поиск товара</h2><form id="search"><input name="q" placeholder="Например, молоко 3.2%" required><button>Найти</button></form><pre id="results">Введите запрос</pre></section>
 <section><h2>4. Подключение интеграции Home Assistant</h2>
@@ -143,8 +137,6 @@ async function status(){try{const d=await api('api/status');if(d.signed_in){$('l
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите полученный SMS-код.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
 async function submitCode(formId,kind){const form=$(formId);const button=form.querySelector('button');const code=form.querySelector('input[name="code"]').value.trim();button.disabled=true;show('status',kind==='email'?'Проверяю код из письма…':'Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){if(x.payload&&x.payload.next_step_required){$('otp').hidden=true;$('email-otp').hidden=false;$('email-otp').querySelector('input[name="code"]').value='';show('status','SMS-код отправлен. Ozon запросил второй код — проверьте почту и введите его в отдельное поле. '+(x.payload.detail||x.message));}else{show('status',x.message)}}finally{button.disabled=false}}$('otp').onsubmit=async e=>{e.preventDefault();await submitCode('otp','sms')};$('email-otp').onsubmit=async e=>{e.preventDefault();await submitCode('email-otp','email')};
-$('address-check').onsubmit=async e=>{e.preventDefault();try{const current=await api('api/address');const suggested=await api('api/address/suggest',{query:e.target.address.value});show('address-result',{current_address:current.address,suggestions:suggested.suggestions,notice:'Подсказки получены. Ничего не выбрано и не сохранено.'})}catch(x){show('address-result',x.message)}};
-$('fresh-probe').onsubmit=async e=>{e.preventDefault();try{show('fresh-result',await api('api/fresh/product/'+encodeURIComponent(e.target.sku.value)))}catch(x){show('fresh-result',x.message)}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
 $('copy').onclick=async()=>{await navigator.clipboard.writeText(apiToken);$('copy').textContent='Токен скопирован'};
@@ -393,172 +385,6 @@ async def login_code(request: Request):
 
 
 
-def _decode_state(value):
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except (TypeError, ValueError):
-            return value
-    return value
-
-
-def _address_from_page(data):
-    states = data.get("widgetStates") or {}
-    for key, raw in states.items():
-        if "addressBookBarWeb" not in key:
-            continue
-        state = _decode_state(raw)
-        if not isinstance(state, dict):
-            continue
-        cell = state.get("customCell") or {}
-        texts = []
-        for part in cell.get("cells") or []:
-            text = (part.get("button") or {}).get("text") or (part.get("text") or {}).get("text")
-            if text:
-                texts.append(str(text).replace(" •", "").strip())
-        if texts:
-            return " • ".join(texts)
-    return None
-
-
-async def address_status_route(request: Request):
-    """Read the delivery-address label from Ozon's account header; no writes."""
-    try:
-        data = await run_blocking(lambda: get_session().fetch("/my/main"))
-        return JSONResponse({
-            "address": _address_from_page(data),
-            "page_type": (data.get("pageInfo") or {}).get("pageType"),
-            "source": "Ozon account header",
-            "read_only": True,
-        })
-    except Exception as err:
-        _LOGGER.warning("Ozon address status read failed: %s", err)
-        return JSONResponse({"error": str(err)}, status_code=503)
-
-
-async def address_suggest_route(request: Request):
-    """Resolve an address to Ozon map coordinates; does not select or save it."""
-    try:
-        body = await request.json()
-        query = str(body.get("query", "")).strip()
-        if not query or len(query) > 200:
-            return JSONResponse({"error": "Введите адрес длиной до 200 символов"}, status_code=400)
-        payload = {
-            "clientName": "ozonWeb",
-            "query": query,
-            "count": 5,
-            "lang": "ru",
-            "removeDisallowedCountries": True,
-            "requestSessionId": str(uuid.uuid4()),
-            "preferredProviders": ["maps_selfsuggest_vector_misspell_v6", "yandex"],
-        }
-        result = await run_blocking(lambda: get_session().action("suggest", payload))
-        suggestions = []
-        for item in result.get("suggestions") or []:
-            address = item.get("displayAddressValue")
-            point = ((item.get("address") or {}).get("geometry") or {}).get("point")
-            if address and isinstance(point, dict):
-                suggestions.append({"address": address, "point": point})
-        return JSONResponse({"suggestions": suggestions, "count": len(suggestions), "read_only": True})
-    except Exception as err:
-        _LOGGER.warning("Ozon address suggestion failed: %s", err)
-        return JSONResponse({"error": str(err)}, status_code=503)
-
-
-def _find_delivery_descriptor(value):
-    """Find Ozon's lazy webDelivery widget descriptor in a product layout."""
-    if isinstance(value, dict):
-        if value.get("component") == "webDelivery" and value.get("asyncData") and value.get("stateId"):
-            return {"state_id": str(value["stateId"]), "async_data": value["asyncData"]}
-        for child in value.values():
-            found = _find_delivery_descriptor(child)
-            if found:
-                return found
-    elif isinstance(value, list):
-        for child in value:
-            found = _find_delivery_descriptor(child)
-            if found:
-                return found
-    return None
-
-
-def _delivery_summary(value):
-    """Keep delivery/warehouse facts while avoiding unrelated page payloads."""
-    if not isinstance(value, dict):
-        return {"raw_type": type(value).__name__}
-    state = value.get("state")
-    if isinstance(state, str):
-        state = _decode_state(state)
-    if not isinstance(state, dict):
-        state = value
-    sections = state.get("sections")
-    return {
-        "state_keys": list(state.keys()),
-        "sections": sections if isinstance(sections, list) else None,
-        "return_info": state.get("returnInfo"),
-        "top_level_keys": list(value.keys()),
-    }
-
-
-async def fresh_product_probe_route(request: Request):
-    """Read a product page and its lazy delivery/warehouse widget; never changes cart."""
-    sku = str(request.path_params.get("sku", "")).strip()
-    if not sku.isdigit():
-        return JSONResponse({"error": "SKU должен содержать только цифры"}, status_code=400)
-    try:
-        path = f"/product/{sku}/?miniapp=supermarket"
-        data = await run_blocking(lambda: get_session().fetch(path))
-        states = data.get("widgetStates") or {}
-        decoded = {key: _decode_state(value) for key, value in states.items()}
-        def pick(prefix):
-            return next((value for key, value in decoded.items() if key.startswith(prefix)), None)
-        heading = pick("webProductHeading") or {}
-        price = pick("webPrice") or {}
-        sticky = pick("webStickyProducts") or {}
-        add = pick("webAddToCart") or {}
-        descriptor = _find_delivery_descriptor(data.get("layout") or [])
-        delivery = None
-        delivery_error = None
-        if descriptor:
-            try:
-                delivery_result = await run_blocking(
-                    lambda: get_session().widget_state(descriptor["state_id"], descriptor["async_data"])
-                )
-                delivery = _delivery_summary(delivery_result)
-            except Exception as err:
-                delivery_error = str(err)
-        relevant = {
-            key: value
-            for key, value in decoded.items()
-            if any(word in key.casefold() for word in ("product", "price", "delivery", "cart", "button"))
-        }
-        return JSONResponse({
-            "sku": sku,
-            "request_path": path,
-            "page_info": data.get("pageInfo"),
-            "title": heading.get("title") if isinstance(heading, dict) else None,
-            "price": {
-                "card": price.get("cardPrice") if isinstance(price, dict) else None,
-                "regular": price.get("price") if isinstance(price, dict) else None,
-                "old": price.get("originalPrice") if isinstance(price, dict) else None,
-                "available": price.get("isAvailable") if isinstance(price, dict) else None,
-            },
-            "seller": (sticky.get("seller") if isinstance(sticky, dict) else None),
-            "in_cart": (add.get("firstButton") or {}).get("isInCart") if isinstance(add, dict) else None,
-            "delivery_widget_found": bool(descriptor),
-            "delivery_widget": delivery,
-            "delivery_widget_error": delivery_error,
-            "widget_names": list(states.keys()),
-            "relevant_widgets": relevant,
-            "read_only": True,
-            "cart_changed": False,
-            "order_placed": False,
-        })
-    except Exception as err:
-        _LOGGER.warning("Ozon Fresh product probe failed for %s: %s", sku, err)
-        return JSONResponse({"error": str(err)}, status_code=503)
-
-
 async def favorites_route(request: Request):
     try:
         return JSONResponse(await _favorites_payload())
@@ -700,9 +526,6 @@ ingress_app = Starlette(routes=[
     Route("/api/login/code", login_code, methods=["POST"]),
     Route("/api/favorites", favorites_route, methods=["GET"]),
     Route("/api/search", search_route, methods=["POST"]),
-    Route("/api/address", address_status_route, methods=["GET"]),
-    Route("/api/address/suggest", address_suggest_route, methods=["POST"]),
-    Route("/api/fresh/product/{sku:str}", fresh_product_probe_route, methods=["GET"]),
     Route("/health", health, methods=["GET"]),
 ])
 
