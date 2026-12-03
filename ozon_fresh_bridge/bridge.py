@@ -155,10 +155,6 @@ async def login_start(request: Request):
         if not login or len(login) > 80:
             return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
         if "@" not in login:
-            login = _normalise_phone(login)
-            if not login:
-                return JSONResponse({"error": "Введите российский номер в формате +7XXXXXXXXXX"}, status_code=400)
-        if "@" not in login:
             # Ozon's phone widget displays a fixed +7 prefix. Pass only the
             # national part or the form receives +7 twice and rejects it.
             login = _normalise_phone(login)
