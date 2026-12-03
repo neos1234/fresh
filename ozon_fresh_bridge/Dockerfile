@@ -20,12 +20,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && git clone https://github.com/Alexander-Zhukov/ozon-mcp.git /opt/ozon-mcp \
     && git -C /opt/ozon-mcp checkout "${OZON_MCP_COMMIT}" \
+    && python /app/patch_ozon_login.py \
     && cd /opt/ozon-mcp \
     && uv sync --frozen --no-dev --no-install-project \
     && uv run playwright install --with-deps chromium \
     && uv sync --frozen --no-dev
 
 COPY bridge.py /app/bridge.py
+COPY patch_ozon_login.py /app/patch_ozon_login.py
 COPY run.sh /app/run.sh
 RUN chmod +x /app/run.sh
 
