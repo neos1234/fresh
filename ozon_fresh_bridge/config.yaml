@@ -3,6 +3,7 @@ version: 0.1.17
 slug: ozon_fresh_bridge
 description: Локальная авторизация Ozon по телефону и доступ к избранному и поиску
 url: https://github.com/neos1234/fresh
+image: ghcr.io/neos1234/ozon-fresh-bridge-{arch}
 arch:
   - amd64
   - aarch64
