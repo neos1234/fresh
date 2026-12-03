@@ -99,17 +99,15 @@ def _normalise(value: str) -> str:
 
 
 def _normalise_phone(value: str) -> str:
-    """Return the ten national digits; Ozon's phone form already supplies +7."""
+    """Return a canonical Russian phone number including the +7 country code."""
     raw = re.sub(r"\D", "", value)
     if raw.startswith("8") and len(raw) == 11:
         raw = raw[1:]
     elif raw.startswith("7") and len(raw) == 11:
         raw = raw[1:]
-    elif len(raw) == 10:
-        pass
-    else:
+    elif len(raw) != 10:
         return ""
-    return raw
+    return "+7" + raw
 
 
 def _similarity(query: str, title: str | None) -> float:
@@ -155,8 +153,8 @@ async def login_start(request: Request):
         if not login or len(login) > 80:
             return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
         if "@" not in login:
-            # Ozon's phone widget displays a fixed +7 prefix. Pass only the
-            # national part or the form receives +7 twice and rejects it.
+            # The upstream Playwright flow fills the phone input directly;
+            # pass the complete international number expected by Ozon's mask.
             login = _normalise_phone(login)
             if not login:
                 return JSONResponse({"error": "Введите российский номер: 10 цифр или +7XXXXXXXXXX"}, status_code=400)
