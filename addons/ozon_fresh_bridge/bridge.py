@@ -93,7 +93,7 @@ def _normalise(value: str) -> str:
 
 def _normalise_phone(value: str) -> str:
     """Convert common Russian phone formats to the +7XXXXXXXXXX form Ozon expects."""
-    raw = re.sub(r"\\D", "", value)
+    raw = re.sub(r"\D", "", value)
     if raw.startswith("8") and len(raw) == 11:
         raw = "7" + raw[1:]
     elif raw.startswith("7") and len(raw) == 11:
