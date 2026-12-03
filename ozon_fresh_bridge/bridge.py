@@ -45,6 +45,8 @@ _API_TOKEN = _load_api_token()
 # until the OTP is accepted; repeated clicks must never trigger another SMS.
 _LOGIN_LOCK = asyncio.Lock()
 _LOGIN_PENDING: str | None = None
+_LOGIN_PENDING_AT = 0.0
+_LOGIN_PENDING_TTL_SECONDS = 300
 _LOGIN_LAST_ATTEMPT: str | None = None
 _LOGIN_LAST_ATTEMPT_AT = 0.0
 _LOGIN_COOLDOWN_SECONDS = 60
@@ -173,6 +175,10 @@ async def login_start(request: Request):
                 return JSONResponse({"error": "Введите российский номер: 10 цифр или +7XXXXXXXXXX"}, status_code=400)
 
         async with _LOGIN_LOCK:
+            if _LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT >= _LOGIN_PENDING_TTL_SECONDS:
+                _LOGGER.info("Previous Ozon OTP flow expired; allowing a fresh login request")
+                _LOGIN_PENDING = None
+
             if _LOGIN_PENDING:
                 if hmac.compare_digest(_LOGIN_PENDING, login):
                     return JSONResponse({
@@ -194,13 +200,9 @@ async def login_start(request: Request):
 
             _LOGIN_LAST_ATTEMPT = login
             _LOGIN_LAST_ATTEMPT_AT = now
-            try:
-                step = await run_blocking(lambda: session.start_login(login))
-            except Exception:
-                _LOGGER.exception("Ozon login start failed")
-                raise
-
+            step = await run_blocking(lambda: session.start_login(login))
             _LOGIN_PENDING = login
+            _LOGIN_PENDING_AT = time.monotonic()
             channel = "почта" if "@" in login else "телефон"
             return JSONResponse({
                 "ok": True,
@@ -216,7 +218,7 @@ async def login_start(request: Request):
 
 async def login_code(request: Request):
     """Accept an OTP only after a successful login-start request."""
-    global _LOGIN_PENDING
+    global _LOGIN_PENDING, _LOGIN_PENDING_AT
     try:
         body = await request.json()
         code = str(body.get("code", "")).strip()
@@ -232,6 +234,7 @@ async def login_code(request: Request):
             payload = _dump(result)
             if result.signed_in:
                 _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
                 return JSONResponse(payload)
             detail = getattr(result, "detail", None) or "Ozon не подтвердил вход. Проверьте код; повторный запрос SMS не выполнялся."
             payload.setdefault("detail", detail)
