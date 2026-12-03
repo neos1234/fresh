@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import secrets
+import time
 from difflib import SequenceMatcher
 from pathlib import Path
 import re
@@ -40,6 +41,14 @@ def _load_api_token() -> str:
 
 _API_TOKEN = _load_api_token()
 
+# One active Ozon login flow per Bridge process. A successful start stays pending
+# until the OTP is accepted; repeated clicks must never trigger another SMS.
+_LOGIN_LOCK = asyncio.Lock()
+_LOGIN_PENDING: str | None = None
+_LOGIN_LAST_ATTEMPT: str | None = None
+_LOGIN_LAST_ATTEMPT_AT = 0.0
+_LOGIN_COOLDOWN_SECONDS = 60
+
 PAGE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ozon Fresh</title><style>
@@ -54,7 +63,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p>Авторизация обычного покупательского аккаунта Ozon. SMS-код вводится только в этом окне Home Assistant.</p>
 <section><h2>1. Авторизация</h2>
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
-<form id="otp"><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
+<form id="otp" hidden><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
 <p id="status">Проверка сессии…</p></section>
 <section><h2>2. Избранное</h2><button id="fav">Загрузить избранное</button><pre id="favorites">Пока не загружено</pre></section>
 <section><h2>3. Поиск товара</h2><form id="search"><input name="q" placeholder="Например, молоко 3.2%" required><button>Найти</button></form><pre id="results">Введите запрос</pre></section>
@@ -70,8 +79,8 @@ const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');show('status',d.signed_in?'Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'):'Не авторизован. '+(d.detail||''));}catch(e){show('status',e.message)}}
-$('login').onsubmit=async e=>{e.preventDefault();$('otp').hidden=false;show('status','Запрашиваю код. Если SMS уже пришла, введите его в поле ниже.');try{const d=await api('api/login/start',{login:e.target.login.value});show('status','Ozon запросил код ('+d.channel+'). Введите его в поле ниже.');}catch(x){show('status',x.message+' Если код уже пришёл, всё равно введите его в поле ниже.')}};
-$('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;}else{show('status','Ozon не принял код: '+(d.detail||'попробуйте запросить новый код'));}}catch(x){show('status','Ошибка подтверждения: '+x.message)}finally{button.disabled=false}};
+$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите код из SMS или письма.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
+$('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){show('status',x.message)}finally{button.disabled=false}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
 $('copy').onclick=async()=>{await navigator.clipboard.writeText(apiToken);$('copy').textContent='Токен скопирован'};
@@ -149,6 +158,8 @@ async def status_route(request: Request):
 
 
 async def login_start(request: Request):
+    """Start one OTP flow; suppress duplicate clicks and rapid retries."""
+    global _LOGIN_PENDING, _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
     try:
         body = await request.json()
         login = str(body.get("login", "")).strip()
@@ -160,27 +171,72 @@ async def login_start(request: Request):
             login = _normalise_phone(login)
             if not login:
                 return JSONResponse({"error": "Введите российский номер: 10 цифр или +7XXXXXXXXXX"}, status_code=400)
-        step = await run_blocking(lambda: session.start_login(login))
-        channel = "почта" if "@" in login else "телефон"
-        return JSONResponse({
-            "ok": True,
-            "channel": channel,
-            "detail": getattr(step, "detail", None),
-            "step": _dump(step),
-        })
+
+        async with _LOGIN_LOCK:
+            if _LOGIN_PENDING:
+                if hmac.compare_digest(_LOGIN_PENDING, login):
+                    return JSONResponse({
+                        "ok": True,
+                        "already_pending": True,
+                        "channel": "почта" if "@" in login else "телефон",
+                        "detail": "Код уже запрошен; повторная отправка отключена до завершения входа.",
+                    })
+                return JSONResponse({
+                    "error": "Уже ожидается подтверждение предыдущего входа. Введите полученный код; новый запрос не отправлялся."
+                }, status_code=409)
+
+            now = time.monotonic()
+            if _LOGIN_LAST_ATTEMPT == login and now - _LOGIN_LAST_ATTEMPT_AT < _LOGIN_COOLDOWN_SECONDS:
+                remaining = max(1, int(_LOGIN_COOLDOWN_SECONDS - (now - _LOGIN_LAST_ATTEMPT_AT)))
+                return JSONResponse({
+                    "error": f"Повторный запрос временно заблокирован. Подождите {remaining} сек. — это защита от нескольких SMS."
+                }, status_code=429)
+
+            _LOGIN_LAST_ATTEMPT = login
+            _LOGIN_LAST_ATTEMPT_AT = now
+            try:
+                step = await run_blocking(lambda: session.start_login(login))
+            except Exception:
+                _LOGGER.exception("Ozon login start failed")
+                raise
+
+            _LOGIN_PENDING = login
+            channel = "почта" if "@" in login else "телефон"
+            return JSONResponse({
+                "ok": True,
+                "already_pending": False,
+                "channel": channel,
+                "detail": getattr(step, "detail", None),
+                "step": _dump(step),
+            })
     except Exception as err:
         _LOGGER.warning("Ozon login start failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=400)
 
 
 async def login_code(request: Request):
+    """Accept an OTP only after a successful login-start request."""
+    global _LOGIN_PENDING
     try:
         body = await request.json()
         code = str(body.get("code", "")).strip()
         if not code.isdigit() or not 4 <= len(code) <= 8:
             return JSONResponse({"error": "Проверьте одноразовый код"}, status_code=400)
-        result = await run_blocking(lambda: session.submit_login_code(code))
-        return JSONResponse(_dump(result), status_code=200 if result.signed_in else 400)
+
+        async with _LOGIN_LOCK:
+            if not _LOGIN_PENDING:
+                return JSONResponse({
+                    "error": "Сначала запросите код. Форма подтверждения без активного запроса заблокирована."
+                }, status_code=409)
+            result = await run_blocking(lambda: session.submit_login_code(code))
+            payload = _dump(result)
+            if result.signed_in:
+                _LOGIN_PENDING = None
+                return JSONResponse(payload)
+            detail = getattr(result, "detail", None) or "Ozon не подтвердил вход. Проверьте код; повторный запрос SMS не выполнялся."
+            payload.setdefault("detail", detail)
+            payload.setdefault("error", detail)
+            return JSONResponse(payload, status_code=400)
     except Exception as err:
         _LOGGER.warning("Ozon login completion failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=400)
