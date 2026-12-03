@@ -1,4 +1,4 @@
-""""Ozon Fresh integration entry point and Home Assistant services."""
+"""Ozon Fresh integration entry point and Home Assistant services."""
 
 import logging
 
@@ -129,4 +129,3 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
-"
