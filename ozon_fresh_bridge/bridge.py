@@ -1,14 +1,340 @@
-function content(value) {
-    const iterate =
-      typeof value === "string" ? undefined : value?.[iteratorKey];
-    if (typeof iterate !== "function") {
-      return emitBlock(value);
-    }
+"""Home Assistant Ingress UI and token-protected internal API for Ozon."""
 
-    // Reuse the method from a potentially stateful getter, with its original
-    // receiver. The for-of loop closes the iterator if the host rejects a block.
-    const blocks = { [iteratorKey]: () => apply(iterate, value, []) };
-    for (const block of blocks) {
-      emitBlock(block);
-    }
-  }
+import asyncio
+import hmac
+import logging
+import secrets
+from difflib import SequenceMatcher
+from pathlib import Path
+import re
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.routing import Route
+import uvicorn
+
+from ozon_mcp.dependencies import run_blocking
+from ozon_mcp.services import cart, catalog, favorites, session
+
+_LOGGER = logging.getLogger("ozon_fresh_bridge")
+_DATA = Path("/data")
+_INGRESS_PORT = 8099
+_INTERNAL_PORT = 8098
+_INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
+
+
+def _load_api_token() -> str:
+    """Create a private integration token once and keep it in add-on storage."""
+    _DATA.mkdir(parents=True, exist_ok=True)
+    path = _DATA / "api_token"
+    if path.exists():
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 40:
+            return token
+    token = secrets.token_urlsafe(48)
+    path.write_text(token + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    return token
+
+
+_API_TOKEN = _load_api_token()
+
+PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ozon Fresh</title><style>
+body{font:16px system-ui;max-width:780px;margin:32px auto;padding:0 16px;color:#202124}
+section{border:1px solid #ddd;border-radius:12px;padding:18px;margin:16px 0}
+input,button{font:inherit;padding:10px;border:1px solid #aaa;border-radius:8px;margin:4px 0;max-width:100%}
+input{width:min(420px,95%)}button{cursor:pointer;background:#f3f5f7}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f6;padding:12px;border-radius:8px}
+small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
+</style></head><body>
+<h1>Ozon Fresh</h1>
+<p>Авторизация обычного покупательского аккаунта Ozon. SMS-код вводится только в этом окне Home Assistant.</p>
+<section><h2>1. Авторизация</h2>
+<form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
+<form id="otp"><label>Одноразовый код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить вход</button></form>
+<p id="status">Проверка сессии…</p></section>
+<section><h2>2. Избранное</h2><button id="fav">Загрузить избранное</button><pre id="favorites">Пока не загружено</pre></section>
+<section><h2>3. Поиск товара</h2><form id="search"><input name="q" placeholder="Например, молоко 3.2%" required><button>Найти</button></form><pre id="results">Введите запрос</pre></section>
+<section><h2>4. Подключение интеграции Home Assistant</h2>
+<p>В настройках интеграции укажите внутренний адрес:</p><pre>__INTERNAL_URL__</pre>
+<p>API-токен (секретный, не отправляйте его в чаты и не публикуйте):</p><pre>__API_TOKEN__</pre>
+<button id="copy">Скопировать токен</button>
+</section>
+<p class="danger"><b>Безопасность:</b> профиль браузера даёт доступ к аккаунту Ozon. Не делитесь им. Изменение корзины и оформление заказов пока отключены.</p>
+<script>
+const apiToken='__API_TOKEN__';
+const $=id=>document.getElementById(id);
+async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
+function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
+async function status(){try{const d=await api('api/status');show('status',d.signed_in?'Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'):'Не авторизован. '+(d.detail||''));}catch(e){show('status',e.message)}}
+$('login').onsubmit=async e=>{e.preventDefault();$('otp').hidden=false;show('status','Запрашиваю код. Если SMS уже пришла, введите его в поле ниже.');try{const d=await api('api/login/start',{login:e.target.login.value});show('status','Ozon запросил код ('+d.channel+'). Введите его в поле ниже.');}catch(x){show('status',x.message+' Если код уже пришёл, всё равно введите его в поле ниже.')}};
+$('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;}else{show('status','Ozon не принял код: '+(d.detail||'попробуйте запросить новый код'));}}catch(x){show('status','Ошибка подтверждения: '+x.message)}finally{button.disabled=false}};
+$('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
+$('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
+$('copy').onclick=async()=>{await navigator.clipboard.writeText(apiToken);$('copy').textContent='Токен скопирован'};
+status();
+</script></body></html>""".replace("__API_TOKEN__", _API_TOKEN).replace("__INTERNAL_URL__", _INTERNAL_URL)
+
+
+def _dump(value):
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if isinstance(value, list):
+        return [_dump(item) for item in value]
+    return value
+
+
+def _normalise(value: str) -> str:
+    return " ".join(re.findall(r"[a-zа-яё0-9]+", value.casefold()))
+
+
+def _normalise_phone(value: str) -> str:
+    """Convert common Russian phone formats to the +7XXXXXXXXXX form Ozon expects."""
+    raw = re.sub(r"\D", "", value)
+    if raw.startswith("8") and len(raw) == 11:
+        raw = "7" + raw[1:]
+    elif raw.startswith("7") and len(raw) == 11:
+        pass
+    elif len(raw) == 10:
+        raw = "7" + raw
+    else:
+        return ""
+    return "+" + raw
+
+
+def _similarity(query: str, title: str | None) -> float:
+    left, right = _normalise(query), _normalise(title or "")
+    if not left or not right:
+        return 0.0
+    a, b = set(left.split()), set(right.split())
+    overlap = len(a & b) / max(1, len(a))
+    return max(SequenceMatcher(None, left, right).ratio(), overlap)
+
+
+async def _status_payload():
+    result = await run_blocking(session.session_status)
+    return _dump(result)
+
+
+async def _favorites_payload():
+    items = await run_blocking(lambda: favorites.list_favorites(limit=100))
+    return {"items": _dump(items), "count": len(items)}
+
+
+async def _search_payload(query: str):
+    items = await run_blocking(lambda: catalog.search(query=query, sort="rating", limit=12))
+    return {"items": _dump(items), "count": len(items)}
+
+
+async def home(request: Request):
+    return HTMLResponse(PAGE)
+
+
+async def status_route(request: Request):
+    try:
+        return JSONResponse(await _status_payload())
+    except Exception as err:
+        _LOGGER.warning("Ozon session status failed: %s", err)
+        return JSONResponse({"signed_in": False, "detail": str(err)}, status_code=503)
+
+
+async def login_start(request: Request):
+    try:
+        body = await request.json()
+        login = str(body.get("login", "")).strip()
+        if not login or len(login) > 80:
+            return JSONResponse({"error": "Укажите номер телефона Ozon"}, status_code=400)
+        if "@" not in login:
+            login = _normalise_phone(login)
+            if not login:
+                return JSONResponse({"error": "Введите российский номер в формате +7XXXXXXXXXX"}, status_code=400)
+        channel = await run_blocking(lambda: session.start_login(login))
+        return JSONResponse({"ok": True, "login": _dump(channel)})
+    except Exception as err:
+        _LOGGER.warning("Ozon login start failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=400)
+
+
+async def login_code(request: Request):
+    try:
+        body = await request.json()
+        code = str(body.get("code", "")).strip()
+        if not code.isdigit() or not 4 <= len(code) <= 8:
+            return JSONResponse({"error": "Проверьте одноразовый код"}, status_code=400)
+        result = await run_blocking(lambda: session.submit_login_code(code))
+        return JSONResponse(_dump(result), status_code=200 if result.signed_in else 400)
+    except Exception as err:
+        _LOGGER.warning("Ozon login completion failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=400)
+
+
+async def favorites_route(request: Request):
+    try:
+        return JSONResponse(await _favorites_payload())
+    except Exception as err:
+        _LOGGER.warning("Ozon favorites read failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def search_route(request: Request):
+    try:
+        body = await request.json()
+        query = str(body.get("query", "")).strip()
+        if not query or len(query) > 160:
+            return JSONResponse({"error": "Введите запрос длиной до 160 символов"}, status_code=400)
+        return JSONResponse(await _search_payload(query))
+    except Exception as err:
+        _LOGGER.warning("Ozon catalog search failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def product_route(request):
+    """Read the full product card, including variants and characteristics."""
+    sku = str(request.path_params.get("sku", "")).strip()
+    if not sku.isdigit():
+        return JSONResponse({"error": "SKU должен содержать только цифры"}, status_code=400)
+    try:
+        product = await run_blocking(lambda: catalog.product_details(sku))
+        return JSONResponse(_dump(product))
+    except Exception as err:
+        _LOGGER.warning("Ozon product details failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def add_cart_route(request: Request):
+    """Add explicitly selected SKUs to the cart; checkout stays disabled."""
+    try:
+        body = await request.json()
+        items = body.get("items", [])
+        if not isinstance(items, list) or not 1 <= len(items) <= 100:
+            return JSONResponse({"error": "items должен содержать от 1 до 100 товаров"}, status_code=400)
+        results = []
+        for item in items:
+            sku = str(item.get("sku", "")).strip()
+            quantity = item.get("quantity")
+            if not sku.isdigit() or not isinstance(quantity, int) or not 1 <= quantity <= 99:
+                return JSONResponse({"error": "Для каждого товара нужны числовой SKU и количество от 1 до 99"}, status_code=400)
+            result = await run_blocking(lambda s=sku, q=quantity: cart.set_cart_quantity(s, q))
+            results.append({"sku": sku, **_dump(result)})
+        return JSONResponse({"items": results, "count": len(results), "order_placed": False})
+    except Exception as err:
+        _LOGGER.warning("Ozon cart update failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def match_route(request: Request):
+    try:
+        body = await request.json()
+        names = body.get("items", [])
+        if not isinstance(names, list) or len(names) > 100:
+            return JSONResponse({"error": "items должен быть списком до 100 позиций"}, status_code=400)
+        clean_names = [str(name).strip()[:160] for name in names if str(name).strip()]
+        if not clean_names:
+            return JSONResponse({"matches": [], "count": 0})
+        favorite_items = await run_blocking(lambda: favorites.list_favorites(limit=100))
+        output = []
+        for name in clean_names:
+            ranked = sorted(
+                ((_similarity(name, item.title), item) for item in favorite_items),
+                key=lambda pair: pair[0],
+                reverse=True,
+            )
+            favorite_hits = [item for score, item in ranked if score >= 0.34][:5]
+            if favorite_hits:
+                output.append({
+                    "query": name,
+                    "source": "favorites",
+                    "candidates": [_dump(item) for item in favorite_hits],
+                })
+            else:
+                found = await run_blocking(lambda n=name: catalog.search(query=n, sort="rating", limit=8))
+                output.append({
+                    "query": name,
+                    "source": "rating",
+                    "candidates": [_dump(item) for item in found[:5]],
+                })
+        return JSONResponse({"matches": output, "count": len(output)})
+    except Exception as err:
+        _LOGGER.warning("Ozon item matching failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
+async def health(request: Request):
+    return PlainTextResponse("ok")
+
+
+class IngressOnly:
+    """Accept the UI only from the Home Assistant Supervisor ingress proxy."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            client = scope.get("client")
+            if not client or client[0] != "172.30.32.2":
+                response = JSONResponse({"error": "Ingress access only"}, status_code=403)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class TokenRequired:
+    """Protect the private integration API on the add-on network."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            client = scope.get("client")
+            if not client or client[0] != "172.30.32.1":
+                response = JSONResponse({"error": "Home Assistant Core access only"}, status_code=403)
+                await response(scope, receive, send)
+                return
+            headers = dict(scope.get("headers", []))
+            supplied = headers.get(b"authorization", b"").decode("latin1")
+            expected = "Bearer " + _API_TOKEN
+            if not hmac.compare_digest(supplied, expected):
+                response = JSONResponse({"error": "Unauthorized"}, status_code=401)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+ingress_app = Starlette(routes=[
+    Route("/", home, methods=["GET"]),
+    Route("/api/status", status_route, methods=["GET"]),
+    Route("/api/login/start", login_start, methods=["POST"]),
+    Route("/api/login/code", login_code, methods=["POST"]),
+    Route("/api/favorites", favorites_route, methods=["GET"]),
+    Route("/api/search", search_route, methods=["POST"]),
+    Route("/health", health, methods=["GET"]),
+])
+
+internal_app = Starlette(routes=[
+    Route("/api/status", status_route, methods=["GET"]),
+    Route("/api/favorites", favorites_route, methods=["GET"]),
+    Route("/api/search", search_route, methods=["POST"]),
+    Route("/api/match", match_route, methods=["POST"]),
+    Route("/api/product/{sku:str}", product_route, methods=["GET"]),
+    Route("/api/cart/add", add_cart_route, methods=["POST"]),
+    Route("/health", health, methods=["GET"]),
+])
+
+
+async def _serve():
+    ingress_config = uvicorn.Config(IngressOnly(ingress_app), host="0.0.0.0", port=_INGRESS_PORT, log_level="info")
+    internal_config = uvicorn.Config(TokenRequired(internal_app), host="0.0.0.0", port=_INTERNAL_PORT, log_level="warning")
+    await asyncio.gather(
+        uvicorn.Server(ingress_config).serve(),
+        uvicorn.Server(internal_config).serve(),
+    )
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(_serve())
