@@ -1,4 +1,4 @@
-"""Ozon Fresh integration entry point and Home Assistant services."""
+""""Ozon Fresh integration entry point and Home Assistant services."""
 
 import logging
 
@@ -36,11 +36,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         list_data = response.get(entity_id, {})
         raw_items = list_data.get("items", [])
         items = [
-            {
-                "uid": item.get("uid"),
-                "summary": item.get("summary", ""),
-                "description": item.get("description"),
-            }
+            {"uid": item.get("uid"), "summary": item.get("summary", ""), "description": item.get("description")}
             for item in raw_items
             if item.get("status", "needs_action") == "needs_action" and item.get("summary")
         ]
@@ -51,11 +47,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         entry = entries[0]
         if not entry.data.get(CONF_BRIDGE_URL) or not entry.data.get(CONF_API_TOKEN):
             raise HomeAssistantError("Откройте настройки интеграции и выберите «Перенастроить», затем вставьте URL и токен из аддона.")
-        api = OzonFreshApi(
-            hass,
-            entry.data.get(CONF_BRIDGE_URL, ""),
-            entry.data.get(CONF_API_TOKEN, ""),
-        )
+        api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
         matches = await api.async_preview_items([item["summary"] for item in items])
 
         return {
@@ -69,22 +61,21 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         }
 
     hass.services.async_register(
-        DOMAIN,
-        "preview_shopping_list",
-        async_preview_shopping_list,
+        DOMAIN, "preview_shopping_list", async_preview_shopping_list,
         schema=vol.Schema({vol.Required("entity_id"): cv.entity_id}),
         supports_response=SupportsResponse.ONLY,
     )
 
     async def async_add_selected_to_cart(call: ServiceCall) -> dict:
-        """Add only explicitly selected SKUs; never place an order."""
+        """Add one explicitly selected SKU; never place an order."""
         entries = hass.config_entries.async_entries(DOMAIN)
         if not entries:
             raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh.")
         entry = entries[0]
         api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
-        result = await api.async_add_to_cart(call.data["items"])
-        return {"result": result, "order_placed": False, "message": "Ответ Ozon получен. Проверьте результат для каждой позиции; заказ не оформлялся."}
+        selected = [{"sku": call.data["sku"], "quantity": call.data["quantity"]}]
+        result = await api.async_add_to_cart(selected)
+        return {"result": result, "order_placed": False, "message": "Ответ Ozon получен. Заказ не оформлялся."}
 
     async def async_get_product_details(call: ServiceCall) -> dict:
         """Fetch Ozon product details for a candidate SKU."""
@@ -96,26 +87,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         return await api.async_product_details(call.data["sku"])
 
     hass.services.async_register(
-        DOMAIN,
-        "get_product_details",
-        async_get_product_details,
+        DOMAIN, "get_product_details", async_get_product_details,
         schema=vol.Schema({vol.Required("sku"): vol.All(str, vol.Match("^[0-9]{6,}$"))}),
         supports_response=SupportsResponse.ONLY,
     )
 
     hass.services.async_register(
-        DOMAIN,
-        "add_to_cart",
-        async_add_selected_to_cart,
+        DOMAIN, "add_to_cart", async_add_selected_to_cart,
         schema=vol.Schema({
-            vol.Required("items"): vol.All(
-                cv.ensure_list,
-                vol.Length(min=1, max=100),
-                [vol.Schema({
-                    vol.Required("sku"): vol.All(str, vol.Match("^[0-9]{6,}$")),
-                    vol.Required("quantity"): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
-                })],
-            )
+            vol.Required("sku"): vol.All(str, vol.Match("^[0-9]{6,}$")),
+            vol.Required("quantity"): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
         }),
         supports_response=SupportsResponse.ONLY,
     )
@@ -148,3 +129,4 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+"
