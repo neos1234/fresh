@@ -80,7 +80,7 @@ const apiToken='__API_TOKEN__';
 const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
-async function status(){try{const d=await api('api/status');show('status',d.signed_in?'Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'):'Не авторизован. '+(d.detail||''));}catch(e){show('status',e.message)}}
+async function status(){try{const d=await api('api/status');if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите код из SMS или письма.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('otp').onsubmit=async e=>{e.preventDefault();const button=e.submitter||$('otp').querySelector('button');const code=$('otp').querySelector('input[name="code"]').value.trim();button.disabled=true;show('status','Проверяю код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){show('status',x.message)}finally{button.disabled=false}};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
@@ -226,6 +226,12 @@ async def login_code(request: Request):
             return JSONResponse({"error": "Проверьте одноразовый код"}, status_code=400)
 
         async with _LOGIN_LOCK:
+            if _LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT >= _LOGIN_PENDING_TTL_SECONDS:
+                _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
+                return JSONResponse({
+                    "error": "Срок действия запроса кода истёк. Запросите новый код."
+                }, status_code=409)
             if not _LOGIN_PENDING:
                 return JSONResponse({
                     "error": "Сначала запросите код. Форма подтверждения без активного запроса заблокирована."
