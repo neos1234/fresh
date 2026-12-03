@@ -465,24 +465,89 @@ async def address_suggest_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+def _find_delivery_descriptor(value):
+    """Find Ozon's lazy webDelivery widget descriptor in a product layout."""
+    if isinstance(value, dict):
+        if value.get("component") == "webDelivery" and value.get("asyncData") and value.get("stateId"):
+            return {"state_id": str(value["stateId"]), "async_data": value["asyncData"]}
+        for child in value.values():
+            found = _find_delivery_descriptor(child)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_delivery_descriptor(child)
+            if found:
+                return found
+    return None
+
+
+def _delivery_summary(value):
+    """Keep delivery/warehouse facts while avoiding unrelated page payloads."""
+    if not isinstance(value, dict):
+        return {"raw_type": type(value).__name__}
+    state = value.get("state")
+    if isinstance(state, str):
+        state = _decode_state(state)
+    if not isinstance(state, dict):
+        state = value
+    sections = state.get("sections")
+    return {
+        "state_keys": list(state.keys()),
+        "sections": sections if isinstance(sections, list) else None,
+        "return_info": state.get("returnInfo"),
+        "top_level_keys": list(value.keys()),
+    }
+
+
 async def fresh_product_probe_route(request: Request):
-    """Read a product page through the Fresh miniapp context without changing cart."""
+    """Read a product page and its lazy delivery/warehouse widget; never changes cart."""
     sku = str(request.path_params.get("sku", "")).strip()
     if not sku.isdigit():
         return JSONResponse({"error": "SKU должен содержать только цифры"}, status_code=400)
     try:
-        data = await run_blocking(
-            lambda: get_session().fetch(f"/product/{sku}/?miniapp=supermarket")
-        )
+        path = f"/product/{sku}/?miniapp=supermarket"
+        data = await run_blocking(lambda: get_session().fetch(path))
         states = data.get("widgetStates") or {}
+        decoded = {key: _decode_state(value) for key, value in states.items()}
+        def pick(prefix):
+            return next((value for key, value in decoded.items() if key.startswith(prefix)), None)
+        heading = pick("webProductHeading") or {}
+        price = pick("webPrice") or {}
+        sticky = pick("webStickyProducts") or {}
+        add = pick("webAddToCart") or {}
+        descriptor = _find_delivery_descriptor(data.get("layout") or [])
+        delivery = None
+        delivery_error = None
+        if descriptor:
+            try:
+                delivery_result = await run_blocking(
+                    lambda: get_session().widget_state(descriptor["state_id"], descriptor["async_data"])
+                )
+                delivery = _delivery_summary(delivery_result)
+            except Exception as err:
+                delivery_error = str(err)
         relevant = {
-            key: _decode_state(value)
-            for key, value in states.items()
+            key: value
+            for key, value in decoded.items()
             if any(word in key.casefold() for word in ("product", "price", "delivery", "cart", "button"))
         }
         return JSONResponse({
             "sku": sku,
+            "request_path": path,
             "page_info": data.get("pageInfo"),
+            "title": heading.get("title") if isinstance(heading, dict) else None,
+            "price": {
+                "card": price.get("cardPrice") if isinstance(price, dict) else None,
+                "regular": price.get("price") if isinstance(price, dict) else None,
+                "old": price.get("originalPrice") if isinstance(price, dict) else None,
+                "available": price.get("isAvailable") if isinstance(price, dict) else None,
+            },
+            "seller": (sticky.get("seller") if isinstance(sticky, dict) else None),
+            "in_cart": (add.get("firstButton") or {}).get("isInCart") if isinstance(add, dict) else None,
+            "delivery_widget_found": bool(descriptor),
+            "delivery_widget": delivery,
+            "delivery_widget_error": delivery_error,
             "widget_names": list(states.keys()),
             "relevant_widgets": relevant,
             "read_only": True,
@@ -492,6 +557,7 @@ async def fresh_product_probe_route(request: Request):
     except Exception as err:
         _LOGGER.warning("Ozon Fresh product probe failed for %s: %s", sku, err)
         return JSONResponse({"error": str(err)}, status_code=503)
+
 
 async def favorites_route(request: Request):
     try:
