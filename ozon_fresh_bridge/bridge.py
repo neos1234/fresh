@@ -1,7 +1,9 @@
 """Home Assistant Ingress UI and token-protected internal API for Ozon."""
 
 import asyncio
+import hashlib
 import hmac
+import json
 import logging
 import secrets
 import time
@@ -50,6 +52,57 @@ _LOGIN_PENDING_TTL_SECONDS = 300
 _LOGIN_LAST_ATTEMPT: str | None = None
 _LOGIN_LAST_ATTEMPT_AT = 0.0
 _LOGIN_COOLDOWN_SECONDS = 60
+_LOGIN_GUARD_FILE = _DATA / "login_guard.json"
+
+
+def _save_login_guard() -> None:
+    """Persist only hashed login identifiers and timestamps, never phone numbers."""
+    last_attempt_wall = (
+        time.time() - max(0.0, time.monotonic() - _LOGIN_LAST_ATTEMPT_AT)
+        if _LOGIN_LAST_ATTEMPT_AT
+        else 0.0
+    )
+    pending_wall = (
+        time.time() - max(0.0, time.monotonic() - _LOGIN_PENDING_AT)
+        if _LOGIN_PENDING_AT
+        else 0.0
+    )
+    payload = {
+        "pending_hash": _LOGIN_PENDING,
+        "pending_at": pending_wall,
+        "last_attempt_hash": _LOGIN_LAST_ATTEMPT,
+        "last_attempt_at": last_attempt_wall,
+    }
+    temporary = _LOGIN_GUARD_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload), encoding="utf-8")
+    temporary.chmod(0o600)
+    temporary.replace(_LOGIN_GUARD_FILE)
+
+
+def _restore_login_guard() -> None:
+    """Restore OTP and retry cooldown after an add-on restart."""
+    global _LOGIN_PENDING, _LOGIN_PENDING_AT
+    global _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
+    try:
+        if not _LOGIN_GUARD_FILE.exists():
+            return
+        payload = json.loads(_LOGIN_GUARD_FILE.read_text(encoding="utf-8"))
+        now_wall = time.time()
+        pending_at = float(payload.get("pending_at", 0))
+        pending_age = now_wall - pending_at
+        if payload.get("pending_hash") and 0 <= pending_age < _LOGIN_PENDING_TTL_SECONDS:
+            _LOGIN_PENDING = str(payload["pending_hash"])
+            _LOGIN_PENDING_AT = time.monotonic() - pending_age
+        last_at = float(payload.get("last_attempt_at", 0))
+        last_age = now_wall - last_at
+        if payload.get("last_attempt_hash") and 0 <= last_age < _LOGIN_COOLDOWN_SECONDS:
+            _LOGIN_LAST_ATTEMPT = str(payload["last_attempt_hash"])
+            _LOGIN_LAST_ATTEMPT_AT = time.monotonic() - last_age
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        _LOGGER.warning("Could not restore Ozon login guard state; starting with an empty guard")
+
+
+_restore_login_guard()
 
 PAGE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -173,14 +226,17 @@ async def login_start(request: Request):
             login = _normalise_phone(login)
             if not login:
                 return JSONResponse({"error": "Введите российский номер: 10 цифр или +7XXXXXXXXXX"}, status_code=400)
+        login_key = hashlib.sha256(login.casefold().encode("utf-8")).hexdigest()
 
         async with _LOGIN_LOCK:
             if _LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT >= _LOGIN_PENDING_TTL_SECONDS:
                 _LOGGER.info("Previous Ozon OTP flow expired; allowing a fresh login request")
                 _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
+                _save_login_guard()
 
             if _LOGIN_PENDING:
-                if hmac.compare_digest(_LOGIN_PENDING, login):
+                if hmac.compare_digest(_LOGIN_PENDING, login_key):
                     return JSONResponse({
                         "ok": True,
                         "already_pending": True,
@@ -192,17 +248,19 @@ async def login_start(request: Request):
                 }, status_code=409)
 
             now = time.monotonic()
-            if _LOGIN_LAST_ATTEMPT == login and now - _LOGIN_LAST_ATTEMPT_AT < _LOGIN_COOLDOWN_SECONDS:
+            if _LOGIN_LAST_ATTEMPT == login_key and now - _LOGIN_LAST_ATTEMPT_AT < _LOGIN_COOLDOWN_SECONDS:
                 remaining = max(1, int(_LOGIN_COOLDOWN_SECONDS - (now - _LOGIN_LAST_ATTEMPT_AT)))
                 return JSONResponse({
                     "error": f"Повторный запрос временно заблокирован. Подождите {remaining} сек. — это защита от нескольких SMS."
                 }, status_code=429)
 
-            _LOGIN_LAST_ATTEMPT = login
+            _LOGIN_LAST_ATTEMPT = login_key
             _LOGIN_LAST_ATTEMPT_AT = now
+            _save_login_guard()
             step = await run_blocking(lambda: session.start_login(login))
-            _LOGIN_PENDING = login
+            _LOGIN_PENDING = login_key
             _LOGIN_PENDING_AT = time.monotonic()
+            _save_login_guard()
             channel = "почта" if "@" in login else "телефон"
             return JSONResponse({
                 "ok": True,
@@ -229,6 +287,7 @@ async def login_code(request: Request):
             if _LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT >= _LOGIN_PENDING_TTL_SECONDS:
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
+                _save_login_guard()
                 return JSONResponse({
                     "error": "Срок действия запроса кода истёк. Запросите новый код."
                 }, status_code=409)
@@ -241,6 +300,7 @@ async def login_code(request: Request):
             if result.signed_in:
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
+                _save_login_guard()
                 return JSONResponse(payload)
             detail = getattr(result, "detail", None) or "Ozon не подтвердил вход. Проверьте код; повторный запрос SMS не выполнялся."
             payload.setdefault("detail", detail)
