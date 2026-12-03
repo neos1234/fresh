@@ -14,6 +14,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY patch_ozon_login.py /app/patch_ozon_login.py
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git xvfb fluxbox \
@@ -27,7 +28,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && uv sync --frozen --no-dev
 
 COPY bridge.py /app/bridge.py
-COPY patch_ozon_login.py /app/patch_ozon_login.py
 COPY run.sh /app/run.sh
 RUN chmod +x /app/run.sh
 
