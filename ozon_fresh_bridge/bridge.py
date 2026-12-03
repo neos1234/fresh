@@ -127,7 +127,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p>API-токен (секретный, не отправляйте его в чаты и не публикуйте):</p><pre>__API_TOKEN__</pre>
 <button id="copy">Скопировать токен</button>
 </section>
-<p class="danger"><b>Безопасность:</b> профиль браузера даёт доступ к аккаунту Ozon. Не делитесь им. Изменение корзины и оформление заказов пока отключены.</p>
+<p class="danger"><b>Безопасность:</b> профиль браузера даёт доступ к аккаунту Ozon. Не делитесь им. Добавление в корзину доступно только отдельным действием Home Assistant после проверки товара. Оформление заказа отключено.</p>
 <script>
 const apiToken='__API_TOKEN__';
 const $=id=>document.getElementById(id);
