@@ -80,10 +80,17 @@ status();
 
 
 def _dump(value):
+    """Convert upstream DTOs and nested values into JSON-safe primitives."""
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
-    if isinstance(value, list):
+    if hasattr(value, "dict") and callable(value.dict):
+        return value.dict()
+    if isinstance(value, dict):
+        return {str(key): _dump(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
         return [_dump(item) for item in value]
+    if hasattr(value, "value") and value.__class__.__module__ == "enum":
+        return value.value
     return value
 
 
@@ -92,17 +99,17 @@ def _normalise(value: str) -> str:
 
 
 def _normalise_phone(value: str) -> str:
-    """Convert common Russian phone formats to the +7XXXXXXXXXX form Ozon expects."""
+    """Return the ten national digits; Ozon's phone form already supplies +7."""
     raw = re.sub(r"\D", "", value)
     if raw.startswith("8") and len(raw) == 11:
-        raw = "7" + raw[1:]
+        raw = raw[1:]
     elif raw.startswith("7") and len(raw) == 11:
-        pass
+        raw = raw[1:]
     elif len(raw) == 10:
-        raw = "7" + raw
+        pass
     else:
         return ""
-    return "+" + raw
+    return raw
 
 
 def _similarity(query: str, title: str | None) -> float:
@@ -151,8 +158,20 @@ async def login_start(request: Request):
             login = _normalise_phone(login)
             if not login:
                 return JSONResponse({"error": "Введите российский номер в формате +7XXXXXXXXXX"}, status_code=400)
-        channel = await run_blocking(lambda: session.start_login(login))
-        return JSONResponse({"ok": True, "login": _dump(channel)})
+        if "@" not in login:
+            # Ozon's phone widget displays a fixed +7 prefix. Pass only the
+            # national part or the form receives +7 twice and rejects it.
+            login = _normalise_phone(login)
+            if not login:
+                return JSONResponse({"error": "Введите российский номер: 10 цифр или +7XXXXXXXXXX"}, status_code=400)
+        step = await run_blocking(lambda: session.start_login(login))
+        channel = "почта" if "@" in login else "телефон"
+        return JSONResponse({
+            "ok": True,
+            "channel": channel,
+            "detail": getattr(step, "detail", None),
+            "step": _dump(step),
+        })
     except Exception as err:
         _LOGGER.warning("Ozon login start failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=400)
