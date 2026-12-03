@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from .api import OzonFreshApi
+from .automation import async_start_shopping_list_sync
 from .const import CONF_API_TOKEN, CONF_BRIDGE_URL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -148,6 +149,7 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
         CONF_BRIDGE_URL: entry.data.get(CONF_BRIDGE_URL, ""),
         CONF_API_TOKEN: entry.data.get(CONF_API_TOKEN, ""),
     }
+    hass.data[DOMAIN][entry.entry_id]["shopping_list_unsub"] = await async_start_shopping_list_sync(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     return True
 
@@ -156,5 +158,8 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     """Unload the integration platforms."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, ["sensor"])
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        entry_data = hass.data[DOMAIN].pop(entry.entry_id, {})
+        unsubscribe = entry_data.get("shopping_list_unsub")
+        if unsubscribe:
+            unsubscribe()
     return unload_ok
