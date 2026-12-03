@@ -73,9 +73,38 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             raise HomeAssistantError("Сначала настройте интеграцию Ozon Fresh.")
         entry = entries[0]
         api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
-        selected = [{"sku": call.data["sku"], "quantity": call.data["quantity"]}]
+        sku = str(call.data["sku"])
+        # Check the live cart first: set_cart_quantity is a setter, but a
+        # duplicate guard also avoids touching an item already present.
+        cart_data = await api.async_cart()
+        cart_items = cart_data.get("items", []) if isinstance(cart_data, dict) else []
+        existing = next(
+            (
+                item for item in cart_items
+                if isinstance(item, dict) and str(item.get("id", item.get("sku", ""))) == sku
+            ),
+            None,
+        )
+        if existing is not None:
+            return {
+                "sku": sku,
+                "already_in_cart": True,
+                "existing_quantity": existing.get("quantity"),
+                "added": False,
+                "order_placed": False,
+                "message": "Товар с этим SKU уже есть в корзине. Повторно не добавлял.",
+            }
+
+        selected = [{"sku": sku, "quantity": call.data["quantity"]}]
         result = await api.async_add_to_cart(selected)
-        return {"result": result, "order_placed": False, "message": "Ответ Ozon получен. Заказ не оформлялся."}
+        return {
+            "result": result,
+            "sku": sku,
+            "already_in_cart": False,
+            "added": True,
+            "order_placed": False,
+            "message": "Ответ Ozon получен. Заказ не оформлялся.",
+        }
 
     async def async_get_product_details(call: ServiceCall) -> dict:
         """Fetch Ozon product details for a candidate SKU."""
