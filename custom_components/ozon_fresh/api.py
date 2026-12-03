@@ -58,6 +58,14 @@ class OzonFreshApi:
         """Read a product card and its pack/variant characteristics."""
         return await self._request(f"/api/product/{sku}")
 
+    async def async_cart(self) -> dict:
+        """Read the current Ozon cart without changing it."""
+        return await self._request("/api/cart")
+
+    async def async_bought_items(self, skus: list[str]) -> dict:
+        """Check which SKUs were actually received in completed orders."""
+        return await self._request("/api/orders/bought-items", payload={"skus": skus})
+
     async def async_add_to_cart(self, items: list[dict]) -> dict:
         """Add only explicitly selected product SKUs to the cart."""
         return await self._request("/api/cart/add", payload={"items": items})
