@@ -140,6 +140,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                         blocking=True,
                     )
                     tracked.pop(uid, None)
+                    active.pop(uid, None)
                     changed = True
 
             # Parse amount and unit before product matching.
