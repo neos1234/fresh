@@ -153,6 +153,11 @@ async def _get_favorites_cached():
 _OZON_MIN_INTERVAL_SECONDS = 10.0
 _LAST_OZON_REQUEST_AT = 0.0
 
+# Shopping-list catalog searches are deliberately spaced out to reduce upstream load.
+_FRESH_SEARCH_MIN_INTERVAL_SECONDS = 15.0
+_FRESH_SEARCH_LOCK = asyncio.Lock()
+_LAST_FRESH_SEARCH_AT = 0.0
+
 
 async def _run_ozon(operation, *, allow_when_blocked=False):
     """Serialize and rate-limit Ozon traffic; allow only explicit user login actions through a local pause."""
@@ -939,6 +944,31 @@ async def bought_items_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def _search_fresh_category(query: str):
+    """Search only the Fresh supermarket category, at most once every 15 seconds."""
+    global _LAST_FRESH_SEARCH_AT
+    async with _FRESH_SEARCH_LOCK:
+        wait_seconds = _FRESH_SEARCH_MIN_INTERVAL_SECONDS - (time.monotonic() - _LAST_FRESH_SEARCH_AT)
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+        try:
+            result = await _run_ozon(
+                lambda: catalog.search(
+                    query=query,
+                    category="supermarket-25000",
+                    sort="rating",
+                    limit=12,
+                )
+            )
+        except AntibotPausedError:
+            raise
+        except Exception:
+            _LAST_FRESH_SEARCH_AT = time.monotonic()
+            raise
+        _LAST_FRESH_SEARCH_AT = time.monotonic()
+        return result
+
+
 async def match_route(request: Request):
     try:
         body = await request.json()
@@ -961,14 +991,7 @@ async def match_route(request: Request):
         for name in clean_names:
             # One request per item, capped at 12 results, strictly within Fresh.
             found_by_sku = {}
-            found = await _run_ozon(
-                lambda n=name: catalog.search(
-                    query=n,
-                    category="supermarket-25000",
-                    sort="rating",
-                    limit=12,
-                )
-            )
+            found = await _search_fresh_category(name)
             for item in found:
                 sku = str(getattr(item, "sku", "")).strip()
                 if sku.isdigit():
