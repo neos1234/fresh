@@ -13,7 +13,7 @@ import re
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 import uvicorn
 
@@ -29,6 +29,26 @@ _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 _ANTIBOT_BLOCKED = False
 _ANTIBOT_GUARD_FILE = _DATA / "antibot_guard.json"
 _OZON_LOCK = asyncio.Lock()
+_OZON_STATE_FILE = _DATA / "ozon_state.json"
+_OZON_STATE = {"state": "unknown", "checked_at": 0, "diagnostics": {}}
+
+def _save_ozon_state():
+    _DATA.mkdir(parents=True, exist_ok=True)
+    temporary = _OZON_STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(_OZON_STATE, ensure_ascii=False), encoding="utf-8")
+    temporary.chmod(0o600)
+    temporary.replace(_OZON_STATE_FILE)
+
+def _load_ozon_state():
+    try:
+        if _OZON_STATE_FILE.exists():
+            saved = json.loads(_OZON_STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                _OZON_STATE.update(saved)
+    except (OSError, ValueError, TypeError):
+        _LOGGER.warning("Could not load saved Ozon diagnostic state")
+
+_load_ozon_state()
 
 
 class AntibotPausedError(RuntimeError):
@@ -102,7 +122,7 @@ async def _get_favorites_cached():
     async with _FAVORITES_CACHE_LOCK:
         cached_items = _FAVORITES_CACHE["items"]
         age = time.time() - _FAVORITES_CACHE["updated_at"]
-        if cached_items and age < _FAVORITES_CACHE_TTL_SECONDS:
+        if _FAVORITES_CACHE["updated_at"] > 0 and age < _FAVORITES_CACHE_TTL_SECONDS:
             return cached_items
         try:
             upstream_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
