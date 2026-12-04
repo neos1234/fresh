@@ -78,5 +78,29 @@ replacement = '''    def complete_login(self, code: str) -> bool:
             return True
 
 '''
-path.write_text(source[:start] + replacement + source[end:], encoding="utf-8")
-print("Patched complete_login")
+source = source[:start] + replacement + source[end:]
+
+# Keep a challenged persistent Chromium page alive so the account owner can
+# inspect and interact with that exact profile through the Bridge ingress UI.
+challenge_old = """        if _ANTIBOT.search((self._page.title() or "").lower()):
+            self._close_browser()
+            raise RuntimeError("antibot challenge not passed")"""
+challenge_new = """        title = self._page.title() or ""
+        if _ANTIBOT.search(title.lower()):
+            from contextlib import suppress
+            self._last_challenge = {
+                "http_status": getattr(response, "status", None),
+                "url": self._page.url,
+                "title": title[:240],
+                "body_excerpt": "",
+            }
+            with suppress(Exception):
+                self._last_challenge["body_excerpt"] = " ".join(
+                    (self._page.locator("body").inner_text(timeout=1500) or "").split()
+                )[:240]
+            raise RuntimeError("antibot challenge not passed")"""
+if source.count(challenge_old) != 1:
+    raise SystemExit("Unexpected upstream antibot block; refusing to patch")
+source = source.replace(challenge_old, challenge_new)
+path.write_text(source, encoding="utf-8")
+print("Patched login flow and retained challenge page")
