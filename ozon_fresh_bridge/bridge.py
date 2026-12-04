@@ -27,27 +27,31 @@ _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
 _ANTIBOT_COOLDOWN_SECONDS = 15 * 60
 _ANTIBOT_BLOCKED_UNTIL = 0.0
+_OZON_LOCK = asyncio.Lock()
 
 
 async def _run_ozon(operation):
-    """Run one Ozon operation and pause all upstream traffic after an antibot block."""
+    """Serialize Ozon traffic and pause all upstream calls after an antibot block."""
     global _ANTIBOT_BLOCKED_UNTIL
-    remaining = _ANTIBOT_BLOCKED_UNTIL - time.monotonic()
-    if remaining > 0:
-        raise RuntimeError(
-            "antibot challenge not passed; Ozon requests paused for "
-            f"{int(remaining) + 1} more seconds to avoid repeated challenge attempts"
-        )
-    try:
-        return await run_blocking(operation)
-    except Exception as err:
-        if "antibot challenge not passed" in str(err).casefold():
-            _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
-            _LOGGER.error(
-                "Ozon antibot challenge is active; pausing upstream requests for %s minutes",
-                _ANTIBOT_COOLDOWN_SECONDS // 60,
+    async with _OZON_LOCK:
+        # Recheck only after acquiring the lock: concurrent callers must not
+        # all pass the cooldown check and hit Ozon at the same time.
+        remaining = _ANTIBOT_BLOCKED_UNTIL - time.monotonic()
+        if remaining > 0:
+            raise RuntimeError(
+                "antibot challenge not passed; Ozon requests paused for "
+                f"{int(remaining) + 1} more seconds to avoid repeated challenge attempts"
             )
-        raise
+        try:
+            return await run_blocking(operation)
+        except Exception as err:
+            if "antibot challenge not passed" in str(err).casefold():
+                _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
+                _LOGGER.error(
+                    "Ozon antibot challenge is active; pausing upstream requests for %s minutes",
+                    _ANTIBOT_COOLDOWN_SECONDS // 60,
+                )
+            raise
 
 
 
