@@ -302,7 +302,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <section><h2>Доступ к Ozon</h2>
 <p id="antibot-notice" class="danger" hidden>Ozon отклонил запрос Bridge. Автоматические запросы остановлены до вашего явного повторного запуска.</p>
 <p><a href="https://www.ozon.ru/category/supermarket-25000" target="_blank" rel="noopener noreferrer">Открыть официальный Ozon Fresh</a></p>
-<button id="retry-ozon" type="button" hidden>Проверить подключение ещё раз</button>
+<button id="retry-ozon" type="button" hidden>Открыть окно проверки Bridge</button><div id="challenge-panel" hidden><p>Ниже — окно Chromium самого Bridge. Нажимайте по изображению, чтобы вручную пройти проверку Ozon в этой же сессии.</p><img id="challenge-screen" alt="Окно Chromium Bridge" style="width:100%;max-width:683px;border:1px solid #888;cursor:crosshair"><p><input id="challenge-text" placeholder="Текст для активного поля"><button id="challenge-send" type="button">Ввести текст</button></p><button id="challenge-verify" type="button">Проверить результат</button><pre id="challenge-info"></pre></div>
 <p>Чтобы отвязать аккаунт Ozon от этого дополнения, можно удалить сохранённый профиль авторизации. После этого потребуется войти заново.</p>
 <button id="delete-profile" type="button" class="danger">Удалить профиль авторизации</button>
 </section>
@@ -326,7 +326,12 @@ async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET'
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');if(d.antibot_blocked){$('antibot-notice').hidden=false;$('retry-ozon').hidden=false;$('login').hidden=true;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;show('status','Автоматический доступ к Ozon остановлен после антибот-проверки. Для покупок откройте официальный Ozon Fresh.');return;}if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
 $('delete-profile').onclick=async()=>{if(!confirm('Удалить сохранённый профиль Ozon? Сессия и cookies будут удалены с устройства дополнения. Для дальнейшей работы потребуется повторный вход.'))return;const b=$('delete-profile');b.disabled=true;show('status','Удаляю сохранённую авторизацию…');try{const d=await api('api/delete-profile',{});show('status',d.detail||'Профиль авторизации удалён.');$('login').hidden=false;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').reset();}catch(e){show('status',e.message)}finally{b.disabled=false}};
-$('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;show('status','Выполняю одну проверку подключения…');try{await api('api/retry-ozon',{});$('antibot-notice').hidden=true;b.hidden=true;await status();}catch(e){show('status',e.message);await status();}finally{b.disabled=false}};
+let challengeTimer=null;
+async function refreshChallenge(){ $('challenge-screen').src='api/challenge/screen?t='+Date.now(); }
+$('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;try{const r=await fetch('api/challenge/screen');if(!r.ok)throw Error('Chromium Bridge не держит открытое окно проверки. Смотрите диагностику.');$('challenge-panel').hidden=false;await refreshChallenge();if(challengeTimer)clearInterval(challengeTimer);challengeTimer=setInterval(refreshChallenge,1800);show('status','Открыто окно Chromium Bridge. Пройдите проверку и нажмите «Проверить результат».');}catch(e){show('status',e.message)}finally{b.disabled=false}};
+$('challenge-screen').onclick=async e=>{const r=e.currentTarget.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1366;const y=(e.clientY-r.top)/r.height*900;try{await api('api/challenge/click',{x,y});await refreshChallenge()}catch(x){show('challenge-info',x.message)}};
+$('challenge-send').onclick=async()=>{try{await api('api/challenge/type',{text:$('challenge-text').value});$('challenge-text').value='';await refreshChallenge()}catch(e){show('challenge-info',e.message)}};
+$('challenge-verify').onclick=async()=>{try{const d=await api('api/challenge/verify',{});if(challengeTimer)clearInterval(challengeTimer);$('challenge-panel').hidden=true;$('antibot-notice').hidden=true;$('retry-ozon').hidden=true;show('status','Сессия подтверждена. Аккаунт: '+d.user_id);await status()}catch(e){show('challenge-info',e.message);await refreshChallenge()}};
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите полученный SMS-код.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
 async function submitCode(formId,kind){const form=$(formId);const button=form.querySelector('button');const code=form.querySelector('input[name="code"]').value.trim();button.disabled=true;show('status',kind==='email'?'Проверяю код из письма…':'Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){if(x.payload&&x.payload.next_step_required){$('otp').hidden=true;$('email-otp').hidden=false;$('email-otp').querySelector('input[name="code"]').value='';show('status','SMS-код отправлен. Ozon запросил второй код — проверьте почту и введите его в отдельное поле. '+(x.payload.detail||x.message));}else{show('status',x.message)}}finally{button.disabled=false}}$('otp').onsubmit=async e=>{e.preventDefault();await submitCode('otp','sms')};$('email-otp').onsubmit=async e=>{e.preventDefault();await submitCode('email-otp','email')};
@@ -493,7 +498,9 @@ async def status_route(request: Request):
         return JSONResponse({
             "signed_in": False,
             "antibot_blocked": True,
-            "detail": "Automatic Ozon requests are paused until an explicit retry.",
+            "state": _OZON_STATE.get("state"),
+            "diagnostics": _OZON_STATE.get("diagnostics", {}),
+            "detail": "Automatic Ozon requests are paused; inspect the same-profile Chromium window.",
         })
     try:
         return JSONResponse(await _status_payload())
@@ -1006,6 +1013,10 @@ ingress_app = Starlette(routes=[
     Route("/", home, methods=["GET"]),
     Route("/api/status", status_route, methods=["GET"]),
     Route("/api/retry-ozon", retry_ozon_route, methods=["POST"]),
+    Route("/api/challenge/screen", challenge_screen_route, methods=["GET"]),
+    Route("/api/challenge/click", challenge_click_route, methods=["POST"]),
+    Route("/api/challenge/type", challenge_type_route, methods=["POST"]),
+    Route("/api/challenge/verify", challenge_verify_route, methods=["POST"]),
     Route("/api/delete-profile", delete_profile_route, methods=["POST"]),
     Route("/api/login/start", login_start, methods=["POST"]),
     Route("/api/login/code", login_code, methods=["POST"]),
