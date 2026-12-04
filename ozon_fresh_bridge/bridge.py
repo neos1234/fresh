@@ -154,11 +154,11 @@ _OZON_MIN_INTERVAL_SECONDS = 10.0
 _LAST_OZON_REQUEST_AT = 0.0
 
 
-async def _run_ozon(operation):
-    """Serialize and rate-limit all Ozon traffic; require explicit retry after antibot."""
+async def _run_ozon(operation, *, allow_when_blocked=False):
+    """Serialize and rate-limit Ozon traffic; allow only explicit user login actions through a local pause."""
     global _ANTIBOT_BLOCKED, _LAST_OZON_REQUEST_AT
     async with _OZON_LOCK:
-        if _ANTIBOT_BLOCKED:
+        if _ANTIBOT_BLOCKED and not allow_when_blocked:
             raise AntibotPausedError(
                 "Local antibot circuit breaker is open; request was NOT sent to Ozon. "
                 "Use the explicit retry button in the Bridge interface."
@@ -324,7 +324,7 @@ const apiToken='__API_TOKEN__';
 const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok){const err=Error(d.error||'Ошибка запроса');err.payload=d;err.status=r.status;throw err}return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
-async function status(){try{const d=await api('api/status');if(d.antibot_blocked){$('antibot-notice').hidden=false;show('challenge-info',d.diagnostics||{});$('retry-ozon').hidden=false;$('login').hidden=true;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;show('status','Автоматический доступ к Ozon остановлен после антибот-проверки. Для покупок откройте официальный Ozon Fresh.');return;}if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
+async function status(){try{const d=await api('api/status');if(d.antibot_blocked){$('antibot-notice').hidden=false;show('challenge-info',d.diagnostics||{});$('retry-ozon').hidden=false;$('login').hidden=false;show('status','Автоматические запросы остановлены. Ручная авторизация доступна отдельно; отправляйте запрос только по необходимости.');return;}if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
 $('delete-profile').onclick=async()=>{if(!confirm('Удалить сохранённый профиль Ozon? Сессия и cookies будут удалены с устройства дополнения. Для дальнейшей работы потребуется повторный вход.'))return;const b=$('delete-profile');b.disabled=true;show('status','Удаляю сохранённую авторизацию…');try{const d=await api('api/delete-profile',{});show('status',d.detail||'Профиль авторизации удалён.');$('login').hidden=false;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').reset();}catch(e){show('status',e.message)}finally{b.disabled=false}};
 let challengeTimer=null;
 async function refreshChallenge(){ $('challenge-screen').src='api/challenge/screen?t='+Date.now(); }
@@ -738,7 +738,9 @@ async def login_start(request: Request):
             _LOGIN_LAST_ATTEMPT = login_key
             _LOGIN_LAST_ATTEMPT_AT = now
             _save_login_guard()
-            step = await _run_ozon(lambda: session.start_login(login))
+            # Explicit phone submission is a user-requested login action, not background automation.
+            # Permit this one request even if the automatic-traffic circuit breaker is open.
+            step = await _run_ozon(lambda: session.start_login(login), allow_when_blocked=True)
             _LOGIN_PENDING = login_key
             _LOGIN_PENDING_AT = time.monotonic()
             _save_login_guard()
@@ -780,7 +782,7 @@ async def login_code(request: Request):
                     "error": "Сначала запросите код. Форма подтверждения без активного запроса заблокирована."
                 }, status_code=409)
             try:
-                result = await _run_ozon(lambda: session.submit_login_code(code))
+                result = await _run_ozon(lambda: session.submit_login_code(code), allow_when_blocked=True)
             except Exception as err:
                 error_text = str(err)
                 if "OZON_STEP_PENDING:" in error_text:
