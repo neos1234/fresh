@@ -627,6 +627,26 @@ async def add_cart_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def remove_cart_route(request: Request):
+    """Remove exact SKUs from the cart when their shopping-list items are checked off."""
+    try:
+        body = await request.json()
+        skus = body.get("skus", [])
+        if not isinstance(skus, list) or not 1 <= len(skus) <= 100:
+            return JSONResponse({"error": "skus должен содержать от 1 до 100 SKU"}, status_code=400)
+        clean_skus = [str(sku).strip() for sku in skus]
+        if any(not sku.isdigit() for sku in clean_skus):
+            return JSONResponse({"error": "Каждый SKU должен содержать только цифры"}, status_code=400)
+        results = []
+        for sku in sorted(set(clean_skus)):
+            result = await _run_ozon(lambda s=sku: cart.set_cart_quantity(s, 0))
+            results.append({"sku": sku, **_dump(result)})
+        return JSONResponse({"items": results, "count": len(results), "order_placed": False})
+    except Exception as err:
+        _LOGGER.warning("Ozon cart item removal failed: %s", err)
+        return JSONResponse({"error": str(err)}, status_code=503)
+
+
 async def cart_route(request: Request):
     """Read back the Ozon cart; this never changes selection or places an order."""
     try:
@@ -799,6 +819,7 @@ internal_app = Starlette(routes=[
     Route("/api/cart", cart_route, methods=["GET"]),
     Route("/api/orders/bought-items", bought_items_route, methods=["POST"]),
     Route("/api/cart/add", add_cart_route, methods=["POST"]),
+    Route("/api/cart/remove", remove_cart_route, methods=["POST"]),
     Route("/health", health, methods=["GET"]),
 ])
 
