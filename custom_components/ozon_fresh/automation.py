@@ -16,8 +16,8 @@ from .const import CONF_API_TOKEN, CONF_BRIDGE_URL
 _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
-_INTERVAL = timedelta(minutes=1)
-_TIMEOUT_BACKOFF = timedelta(minutes=5)
+_INTERVAL = timedelta(minutes=5)
+_TIMEOUT_BACKOFF = timedelta(minutes=10)
 
 _QUANTITY_RE = re.compile(
     r"(?<![\w])(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\w])",
