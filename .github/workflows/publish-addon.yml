@@ -1,4 +1,5 @@
 name: Publish Ozon Fresh Bridge
+# Build is triggered by Bridge changes on main or manual workflow dispatch.
 
 on:
   push:
