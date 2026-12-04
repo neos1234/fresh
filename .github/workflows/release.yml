@@ -2,8 +2,10 @@ name: Publish HACS release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+    paths:
+      - "custom_components/ozon_fresh/manifest.json"
 
 permissions:
   contents: write
@@ -13,10 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Read integration version
+        id: version
+        run: |
+          VERSION="$(python -c 'import json; print(json.load(open("custom_components/ozon_fresh/manifest.json", encoding="utf-8"))["version"])')"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "Ozon Fresh ${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Ozon Fresh $TAG" \
+              --generate-notes
+          fi
