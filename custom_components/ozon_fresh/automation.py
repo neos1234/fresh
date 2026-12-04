@@ -1,6 +1,8 @@
 """Automatic synchronization of todo.shopping_list with the Ozon cart."""
 
 import logging
+import math
+import re
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
@@ -14,6 +16,67 @@ _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
 _INTERVAL = timedelta(minutes=1)
+
+_QUANTITY_RE = re.compile(
+    r"(?<![\\w])(?P<amount>\\d+(?:[.,]\\d+)?)\\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\\w])",
+    re.IGNORECASE,
+)
+_PACK_RE = re.compile(r"(?<![\\w])(\\d+(?:[.,]\\d+)?)\\s*(кг|г|гр|л|мл)(?![\\w])", re.IGNORECASE)
+
+
+def _parse_request(summary):
+    """Return product name, requested amount and normalized unit."""
+    match = _QUANTITY_RE.search(summary)
+    if not match:
+        return summary.strip(), 1.0, "шт"
+    name = (summary[:match.start()] + " " + summary[match.end():]).strip(" ,;:-")
+    amount = float(match.group("amount").replace(",", "."))
+    unit = match.group("unit").casefold()
+    if unit.startswith(("кг", "килограмм")):
+        unit = "kg"
+    elif unit in ("г", "гр") or unit.startswith("грамм"):
+        unit = "g"
+    elif unit == "л" or unit.startswith("литр"):
+        unit = "l"
+    elif unit == "мл":
+        unit = "ml"
+    else:
+        unit = "шт"
+    return name, amount, unit
+
+
+def _pack_size(card, requested_unit):
+    """Find package weight/volume in product-card data; return grams or ml."""
+    import json
+    for amount, unit in _PACK_RE.findall(json.dumps(card, ensure_ascii=False, default=str)):
+        value = float(amount.replace(",", "."))
+        unit = unit.casefold()
+        if unit == "кг":
+            value, dimension = value * 1000, "g"
+        elif unit in ("г", "гр"):
+            dimension = "g"
+        elif unit == "л":
+            value, dimension = value * 1000, "ml"
+        else:
+            dimension = "ml"
+        if dimension == requested_unit and value > 0:
+            return value
+    return None
+
+
+def _cart_quantity(items, sku):
+    """Read the current quantity for an exact SKU."""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("sku", item.get("id", ""))) != sku:
+            continue
+        for key in ("quantity", "count", "qty"):
+            value = item.get(key)
+            if isinstance(value, (int, float)):
+                return int(value)
+    return 0
+
 
 
 async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
@@ -78,20 +141,22 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                     tracked.pop(uid, None)
                     changed = True
 
-            # Search only untracked active rows. Empty/unmatched results are retried next poll.
+            # Parse amount and unit before product matching.
             pending = [
                 (uid, str(item.get("summary", "")).strip())
                 for uid, item in active.items()
                 if uid not in tracked and str(item.get("summary", "")).strip()
             ]
             if pending:
-                matches = await api.async_preview_items([summary for _, summary in pending])
+                parsed = {uid: _parse_request(summary) for uid, summary in pending}
+                matches = await api.async_preview_items([data[0] for data in parsed.values()])
                 by_query = {
                     str(match.get("query", "")).casefold(): match
                     for match in matches.get("matches", [])
                 }
                 for uid, summary in pending:
-                    match = by_query.get(summary.casefold(), {})
+                    product_name, amount, unit = parsed[uid]
+                    match = by_query.get(product_name.casefold(), {})
                     candidates = match.get("candidates", [])
                     candidate = next(
                         (item for item in candidates if isinstance(item, dict) and str(item.get("sku", "")).isdigit()),
@@ -100,20 +165,33 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                     if not candidate:
                         continue
                     sku = str(candidate["sku"])
+                    target_quantity = int(amount) if unit == "шт" else None
+                    if unit != "шт":
+                        card = await api.async_product_details(sku)
+                        pack_size = _pack_size(card, unit)
+                        if pack_size is None:
+                            _LOGGER.warning(
+                                "Cannot calculate package count for %s: no matching pack size in card; leaving item pending",
+                                summary,
+                            )
+                            continue
+                        requested_base = amount * (1000 if unit in ("kg", "l") else 1)
+                        target_quantity = max(1, math.ceil(requested_base / pack_size))
                     cart_data = await api.async_cart()
                     cart_items = cart_data.get("items", []) if isinstance(cart_data, dict) else []
-                    already = any(
-                        isinstance(item, dict)
-                        and str(item.get("id", item.get("sku", ""))) == sku
-                        for item in cart_items
-                    )
-                    if not already:
-                        await api.async_add_to_cart([{"sku": sku, "quantity": 1}])
-                    tracked[uid] = {"summary": summary, "sku": sku}
+                    current_quantity = _cart_quantity(cart_items, sku)
+                    if current_quantity < target_quantity:
+                        await api.async_add_to_cart([{"sku": sku, "quantity": target_quantity}])
+                    tracked[uid] = {
+                        "summary": summary,
+                        "sku": sku,
+                        "requested_quantity": target_quantity,
+                        "unit": unit,
+                    }
                     changed = True
                     _LOGGER.info(
-                        "Shopping-list item synced to Ozon cart: %s (SKU %s; already_in_cart=%s)",
-                        summary, sku, already,
+                        "Shopping-list item synced: %s (SKU %s; target=%s; current=%s)",
+                        summary, sku, target_quantity, current_quantity,
                     )
 
             if changed:
