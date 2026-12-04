@@ -473,37 +473,33 @@ async def match_route(request: Request):
         clean_names = [str(name).strip()[:160] for name in names if str(name).strip()]
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
-        favorite_items = await run_blocking(lambda: favorites.list_favorites(limit=100))
         output = []
         for name in clean_names:
-            ranked = sorted(
-                ((_similarity(name, item.title), item) for item in favorite_items),
-                key=lambda pair: pair[0],
-                reverse=True,
+            # Search only inside Ozon Fresh's supermarket storefront. A plain
+            # catalog.search(query=...) searches the general Ozon catalog and
+            # must never be used for automatic shopping-list matching.
+            found = await run_blocking(
+                lambda n=name: catalog.search(
+                    query=n,
+                    category="supermarket-25000",
+                    sort="rating",
+                    limit=12,
+                )
             )
-            favorite_hits = [item for score, item in ranked if score >= 0.5][:5]
-            if favorite_hits:
-                output.append({
-                    "query": name,
-                    "source": "favorites",
-                    "candidates": [_dump(item) for item in favorite_hits],
-                })
-            else:
-                found = await run_blocking(lambda n=name: catalog.search(query=n, sort="rating", limit=12))
-                # Search can return loosely related products. Never pass those
-                # through to the cart: require a meaningful title-token match.
-                relevant = [
-                    ( _similarity(name, item.title), item)
-                    for item in found
-                    if getattr(item, "title", None)
-                ]
-                relevant = [(score, item) for score, item in relevant if score >= 0.5]
-                relevant.sort(key=lambda pair: pair[0], reverse=True)
-                output.append({
-                    "query": name,
-                    "source": "rating",
-                    "candidates": [_dump(item) for _, item in relevant[:5]],
-                })
+            # Search can return loosely related products. Never pass those
+            # through to the cart: require a meaningful title-token match too.
+            relevant = [
+                (_similarity(name, item.title), item)
+                for item in found
+                if getattr(item, "title", None)
+            ]
+            relevant = [(score, item) for score, item in relevant if score >= 0.5]
+            relevant.sort(key=lambda pair: pair[0], reverse=True)
+            output.append({
+                "query": name,
+                "source": "ozon_fresh_category",
+                "candidates": [_dump(item) for _, item in relevant[:5]],
+            })
         return JSONResponse({"matches": output, "count": len(output)})
     except Exception as err:
         _LOGGER.warning("Ozon item matching failed: %s", err)
