@@ -473,6 +473,15 @@ async def match_route(request: Request):
         clean_names = [str(name).strip()[:160] for name in names if str(name).strip()]
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
+        # Ozon's account-level favorites can contain products from different
+        # storefronts. Read them once, but never trust a favorite by itself:
+        # its SKU must also appear in a search scoped to Ozon Fresh.
+        try:
+            favorite_items = await run_blocking(lambda: favorites.list_favorites(limit=100))
+        except Exception as err:
+            _LOGGER.warning("Ozon favorites read failed during Fresh matching: %s", err)
+            favorite_items = []
+
         output = []
         for name in clean_names:
             # Search only inside Ozon Fresh's supermarket storefront. A plain
@@ -483,7 +492,7 @@ async def match_route(request: Request):
                     query=n,
                     category="supermarket-25000",
                     sort="rating",
-                    limit=12,
+                    limit=36,
                 )
             )
             # Search can return loosely related products. Never pass those
@@ -495,10 +504,40 @@ async def match_route(request: Request):
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.5]
             relevant.sort(key=lambda pair: pair[0], reverse=True)
+
+            # Prefer the user's saved favorite only when its exact SKU is
+            # independently present in the Fresh-category search results.
+            fresh_skus = {
+                str(getattr(item, "sku", "")).strip()
+                for _, item in relevant
+                if str(getattr(item, "sku", "")).strip().isdigit()
+            }
+            favorite_matches = [
+                (_similarity(name, item.title), item)
+                for item in favorite_items
+                if getattr(item, "title", None)
+                and str(getattr(item, "sku", "")).strip() in fresh_skus
+                and _similarity(name, item.title) >= 0.5
+            ]
+            favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
+
+            candidates = []
+            source = "ozon_fresh_category"
+            if favorite_matches:
+                favorite = favorite_matches[0][1]
+                favorite_sku = str(getattr(favorite, "sku", "")).strip()
+                candidates.append(favorite)
+                source = "ozon_fresh_favorites"
+                relevant = [
+                    (score, item) for score, item in relevant
+                    if str(getattr(item, "sku", "")).strip() != favorite_sku
+                ]
+            candidates.extend(item for _, item in relevant[:5 - len(candidates)])
             output.append({
                 "query": name,
-                "source": "ozon_fresh_category",
-                "candidates": [_dump(item) for _, item in relevant[:5]],
+                "source": source,
+                "favorite_match": bool(favorite_matches),
+                "candidates": [_dump(item) for item in candidates],
             })
         return JSONResponse({"matches": output, "count": len(output)})
     except Exception as err:
