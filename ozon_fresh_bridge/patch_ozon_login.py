@@ -80,6 +80,13 @@ replacement = '''    def complete_login(self, code: str) -> bool:
 '''
 source = source[:start] + replacement + source[end:]
 
+# Capture the navigation response so diagnostics can include its HTTP status.
+goto_old = '        self._page.goto(HOME_URL, wait_until="domcontentloaded", timeout=self._browser_ms(1.5))'
+goto_new = '        response = self._page.goto(HOME_URL, wait_until="domcontentloaded", timeout=self._browser_ms(1.5))'
+if source.count(goto_old) != 1:
+    raise SystemExit("Unexpected upstream browser navigation; refusing to patch")
+source = source.replace(goto_old, goto_new)
+
 # Keep a challenged persistent Chromium page alive so the account owner can
 # inspect and interact with that exact profile through the Bridge ingress UI.
 challenge_old = """        if _ANTIBOT.search((self._page.title() or "").lower()):
