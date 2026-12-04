@@ -363,7 +363,7 @@ async def _status_payload():
 
 
 async def _favorites_payload():
-    items = await _run_ozon(lambda: favorites.list_favorites(limit=12))
+    items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
     return {"items": _dump(items), "count": len(items)}
 
 
@@ -695,7 +695,7 @@ async def match_route(request: Request):
             return JSONResponse({"matches": [], "count": 0})
         try:
             # Read a small favorites page once per batch; do not fan out aliases.
-            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=12))
+            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
         except Exception as err:
             if "antibot challenge not passed" in str(err).casefold():
                 raise
