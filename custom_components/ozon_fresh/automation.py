@@ -129,6 +129,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
             for uid, value in list(tracked.items()):
                 if uid not in active:
                     tracked.pop(uid, None)
+                    active.pop(uid, None)
                     changed = True
                     continue
                 sku = str(value.get("sku", ""))
