@@ -508,6 +508,80 @@ async def status_route(request: Request):
         return JSONResponse({"signed_in": False, "detail": str(err)}, status_code=503)
 
 
+async def challenge_screen_route(request: Request):
+    """Show the actual persistent Chromium window for user-operated review."""
+    try:
+        def screenshot():
+            page = getattr(get_session(), "_page", None)
+            return page.screenshot(type="jpeg", quality=65) if page is not None else None
+        data = await run_blocking(screenshot)
+        if data is None:
+            return JSONResponse({"error": "Окно проверки Ozon ещё не открыто"}, status_code=404)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    except Exception as err:
+        return JSONResponse({"error": str(err)[:240]}, status_code=503)
+
+async def challenge_click_route(request: Request):
+    """Forward a user click to the same Chromium page; no automatic solving."""
+    try:
+        body = await request.json()
+        x, y = float(body.get("x", -1)), float(body.get("y", -1))
+        if not (0 <= x <= 1366 and 0 <= y <= 900):
+            return JSONResponse({"error": "Координаты вне окна Chromium"}, status_code=400)
+        def click():
+            page = getattr(get_session(), "_page", None)
+            if page is None:
+                raise RuntimeError("Окно проверки Ozon не открыто")
+            page.mouse.click(x, y)
+        await run_blocking(click)
+        return JSONResponse({"ok": True})
+    except Exception as err:
+        return JSONResponse({"error": str(err)[:240]}, status_code=503)
+
+async def challenge_type_route(request: Request):
+    """Type only text explicitly supplied by the user."""
+    try:
+        body = await request.json()
+        value = str(body.get("text", ""))
+        if len(value) > 120:
+            return JSONResponse({"error": "Слишком длинный ввод"}, status_code=400)
+        def type_text():
+            page = getattr(get_session(), "_page", None)
+            if page is None:
+                raise RuntimeError("Окно проверки Ozon не открыто")
+            page.keyboard.insert_text(value)
+        await run_blocking(type_text)
+        return JSONResponse({"ok": True})
+    except Exception as err:
+        return JSONResponse({"error": str(err)[:240]}, status_code=503)
+
+async def challenge_verify_route(request: Request):
+    """Verify challenge and authenticated cookie after the user's manual action."""
+    try:
+        def verify():
+            browser_session = get_session()
+            page = getattr(browser_session, "_page", None)
+            if page is None:
+                raise RuntimeError("Страница Chromium отсутствует")
+            page.wait_for_timeout(1200)
+            title = page.title() or ""
+            url = page.url
+            body = " ".join((page.locator("body").inner_text(timeout=1200) or "").split())[:240]
+            blocked = bool(re.search(r"antibot|captcha|доступ ограничен|проверяем ваш браузер", title + " " + body, re.I))
+            user = browser_session.signed_in_user()
+            return {"blocked": blocked, "signed_in": bool(user), "user_id": user, "url": url, "title": title[:240], "body_excerpt": body}
+        result = await run_blocking(verify)
+        _OZON_STATE.update({"state": "antibot" if result["blocked"] else ("authenticated" if result["signed_in"] else "auth_expired"), "checked_at": time.time(), "diagnostics": result})
+        _save_ozon_state()
+        if result["blocked"]:
+            return JSONResponse({"error": "Проверка Ozon ещё отображается", "diagnostics": result}, status_code=409)
+        if not result["signed_in"]:
+            return JSONResponse({"error": "Страница открылась, но авторизация не подтверждена", "diagnostics": result}, status_code=409)
+        _clear_antibot_guard()
+        return JSONResponse({"ok": True, "signed_in": True, "user_id": result["user_id"], "diagnostics": result})
+    except Exception as err:
+        return JSONResponse({"error": str(err)[:300]}, status_code=503)
+
 async def retry_ozon_route(request: Request):
     """Clear the circuit breaker only after an explicit click in the ingress UI."""
     _clear_antibot_guard()
