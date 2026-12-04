@@ -1,5 +1,5 @@
 name: Ozon Fresh Bridge
-version: "0.1.44"
+version: "0.1.45"
 slug: ozon_fresh_bridge
 description: Локальная авторизация Ozon по телефону и доступ к избранному и поиску
 url: https://github.com/neos1234/fresh
