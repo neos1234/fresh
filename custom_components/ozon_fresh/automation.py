@@ -17,6 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
 _INTERVAL = timedelta(minutes=1)
+_TIMEOUT_BACKOFF = timedelta(minutes=5)
 
 _QUANTITY_RE = re.compile(
     r"(?<![\w])(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\w])",
@@ -91,13 +92,20 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     saved = await store.async_load() or {}
     tracked = saved.get("tracked", {})
     antibot_blocked_until = 0.0
+    timeout_retry_after = 0.0
+    sync_in_progress = False
     if not isinstance(tracked, dict):
         tracked = {}
 
     async def sync(_now=None):
-        nonlocal tracked, antibot_blocked_until
-        if time.monotonic() < antibot_blocked_until:
+        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress
+        # Never start another long Ozon lookup while the previous poll is running.
+        if sync_in_progress:
+            _LOGGER.debug("Shopping-list sync skipped: previous run is still active")
             return
+        if time.monotonic() < antibot_blocked_until or time.monotonic() < timeout_retry_after:
+            return
+        sync_in_progress = True
         try:
             response = await hass.services.async_call(
                 "todo",
@@ -209,8 +217,16 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 _LOGGER.warning(
                     "Ozon antibot challenge detected; shopping-list sync paused for 15 minutes"
                 )
+            elif isinstance(err, TimeoutError) or "timeout" in error_text or "timed out" in error_text:
+                timeout_retry_after = time.monotonic() + _TIMEOUT_BACKOFF.total_seconds()
+                _LOGGER.warning(
+                    "Ozon Bridge matching timed out; keeping shopping-list items unchanged and retrying in %s minutes",
+                    int(_TIMEOUT_BACKOFF.total_seconds() // 60),
+                )
             else:
                 _LOGGER.exception("Automatic Ozon shopping-list synchronization failed")
+        finally:
+            sync_in_progress = False
 
     await sync()
     return async_track_time_interval(hass, sync, _INTERVAL)
