@@ -207,19 +207,73 @@ def _token_stem(token: str) -> str:
     return token
 
 
+def _load_product_synonyms():
+    """Load the small, curated grocery synonym lexicon shipped with the add-on."""
+    path = Path(__file__).with_name("product_synonyms.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        groups = payload.get("groups", [])
+        return [
+            [str(alias).strip() for alias in group if str(alias).strip()]
+            for group in groups if isinstance(group, list)
+        ]
+    except (OSError, ValueError, TypeError):
+        _LOGGER.exception("Could not load grocery synonym lexicon")
+        return []
+
+
+_PRODUCT_SYNONYMS = _load_product_synonyms()
+
+
+def _phrase_tokens(value: str) -> frozenset[str]:
+    return frozenset(_token_stem(token) for token in _content_tokens(value))
+
+
+def _synonym_pairs():
+    """Precompute tokenized alias groups for reliable phrase-level matching."""
+    return [
+        [tokens for alias in group if (tokens := _phrase_tokens(alias))]
+        for group in _PRODUCT_SYNONYMS
+    ]
+
+
+_SYNONYM_TOKEN_GROUPS = _synonym_pairs()
+
+
+def _query_variants(query: str, limit: int = 4) -> list[str]:
+    """Return original query plus a few exact grocery synonyms for Fresh search."""
+    query_tokens = _phrase_tokens(query)
+    variants = [query]
+    for group in _PRODUCT_SYNONYMS:
+        tokenized = [_phrase_tokens(alias) for alias in group]
+        matched = [index for index, tokens in enumerate(tokenized) if tokens and tokens.issubset(query_tokens)]
+        if not matched:
+            continue
+        for index in matched:
+            for other_index, alias in enumerate(group):
+                if other_index == index:
+                    continue
+                if _phrase_tokens(alias) and alias.casefold() not in {v.casefold() for v in variants}:
+                    variants.append(alias)
+                    if len(variants) >= limit:
+                        return variants
+    return variants
+
+
 def _similarity(query: str, title: str | None) -> float:
-    """Measure product-token coverage, including common grocery synonyms."""
-    synonyms = ({"хлеб", "батон", "булка", "буханка"},)
-    query_tokens = {_token_stem(token) for token in _content_tokens(query)}
-    title_tokens = {_token_stem(token) for token in _content_tokens(title or "")}
+    """Score product-name relevance using morphology and phrase-level grocery synonyms."""
+    query_tokens = _phrase_tokens(query)
+    title_tokens = _phrase_tokens(title or "")
     if not query_tokens or not title_tokens:
         return 0.0
-    direct = sum(1 for token in query_tokens if token in title_tokens)
+    direct_hits = len(query_tokens.intersection(title_tokens))
     synonym_hits = 0
-    for group in synonyms:
-        if query_tokens.intersection(group) and title_tokens.intersection(group):
-            synonym_hits += 1
-    return min(1.0, (direct + synonym_hits) / len(query_tokens))
+    for group in _SYNONYM_TOKEN_GROUPS:
+        query_aliases = [alias for alias in group if alias.issubset(query_tokens)]
+        title_aliases = [alias for alias in group if alias.issubset(title_tokens)]
+        if query_aliases and title_aliases:
+            synonym_hits = max(synonym_hits, max(len(alias) for alias in query_aliases))
+    return min(1.0, (direct_hits + synonym_hits) / len(query_tokens))
 
 
 async def _status_payload():
@@ -479,9 +533,6 @@ async def match_route(request: Request):
         clean_names = [str(name).strip()[:160] for name in names if str(name).strip()]
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
-        # Ozon's account-level favorites can contain products from different
-        # storefronts. Read them once, but never trust a favorite by itself:
-        # its SKU must also appear in a search scoped to Ozon Fresh.
         try:
             favorite_items = await run_blocking(lambda: favorites.list_favorites(limit=100))
         except Exception as err:
@@ -490,39 +541,39 @@ async def match_route(request: Request):
 
         output = []
         for name in clean_names:
-            # Search only inside Ozon Fresh's supermarket storefront. A plain
-            # catalog.search(query=...) searches the general Ozon catalog and
-            # must never be used for automatic shopping-list matching.
-            found = await run_blocking(
-                lambda n=name: catalog.search(
-                    query=n,
-                    category="supermarket-25000",
-                    sort="rating",
-                    limit=36,
+            # Search the original wording and a small set of exact grocery synonyms,
+            # always scoped to the Fresh supermarket category.
+            found_by_sku = {}
+            for variant in _query_variants(name):
+                found = await run_blocking(
+                    lambda n=variant: catalog.search(
+                        query=n,
+                        category="supermarket-25000",
+                        sort="rating",
+                        limit=36,
+                    )
                 )
-            )
-            # Search can return loosely related products. Never pass those
-            # through to the cart: require a meaningful title-token match too.
+                for item in found:
+                    sku = str(getattr(item, "sku", "")).strip()
+                    if sku.isdigit():
+                        found_by_sku[sku] = item
+
             relevant = [
                 (_similarity(name, item.title), item)
-                for item in found
+                for item in found_by_sku.values()
                 if getattr(item, "title", None)
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.5]
             relevant.sort(key=lambda pair: pair[0], reverse=True)
 
-            # Prefer the user's saved favorite only when its exact SKU is
-            # independently present in the Fresh-category search results.
-            fresh_skus = {
-                str(getattr(item, "sku", "")).strip()
-                for _, item in relevant
-                if str(getattr(item, "sku", "")).strip().isdigit()
-            }
+            # A favorite can win only if its exact SKU was independently found
+            # through the Fresh-only category search above.
+            fresh_skus = set(found_by_sku)
             favorite_matches = [
                 (_similarity(name, item.title), item)
                 for item in favorite_items
                 if getattr(item, "title", None)
-                and str(getattr(item, "sku", "")).strip().isdigit()
+                and str(getattr(item, "sku", "")).strip() in fresh_skus
                 and _similarity(name, item.title) >= 0.5
             ]
             favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
@@ -543,6 +594,7 @@ async def match_route(request: Request):
                 "query": name,
                 "source": source,
                 "favorite_match": bool(favorite_matches),
+                "search_variants": _query_variants(name),
                 "candidates": [_dump(item) for item in candidates],
             })
         return JSONResponse({"matches": output, "count": len(output)})
