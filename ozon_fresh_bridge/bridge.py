@@ -17,7 +17,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 import uvicorn
 
-from ozon_mcp.dependencies import run_blocking
+from ozon_mcp.dependencies import get_session, run_blocking
 from ozon_mcp.services import cart, catalog, favorites, session
 
 _LOGGER = logging.getLogger("ozon_fresh_bridge")
@@ -404,8 +404,19 @@ async def delete_profile_route(request: Request):
                 profile = (_DATA / "profile").resolve()
                 if profile != Path("/data/profile"):
                     raise RuntimeError("Отказано: путь профиля не совпадает с /data/profile")
+                # Close the persistent Chromium context on its owning worker
+                # before deleting files; otherwise Chromium can flush the old
+                # session back to disk and resurrect the profile on next login.
+                session_instance = await run_blocking(get_session)
+                await run_blocking(session_instance.close)
+                get_session.cache_clear()
                 if profile.is_dir():
                     shutil.rmtree(profile)
+                for stale_session_file in (Path("/data/profile.backup"), Path("/data/state.json")):
+                    if stale_session_file.is_dir():
+                        shutil.rmtree(stale_session_file)
+                    else:
+                        stale_session_file.unlink(missing_ok=True)
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
                 _LOGIN_LAST_ATTEMPT = None
