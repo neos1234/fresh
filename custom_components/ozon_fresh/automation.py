@@ -4,10 +4,8 @@ import logging
 import math
 import re
 import time
-from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .api import OzonFreshApi
@@ -16,7 +14,6 @@ from .const import CONF_API_TOKEN, CONF_BRIDGE_URL
 _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
-_INTERVAL = timedelta(minutes=2)
 _TIMEOUT_BACKOFF = timedelta(minutes=10)
 
 _QUANTITY_RE = re.compile(
@@ -278,10 +275,8 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
 
     unsubscribe_state = hass.bus.async_listen("state_changed", handle_list_state_change)
     await sync()
-    unsubscribe_interval = async_track_time_interval(hass, sync, _INTERVAL)
 
     def unsubscribe():
         unsubscribe_state()
-        unsubscribe_interval()
 
     return unsubscribe
