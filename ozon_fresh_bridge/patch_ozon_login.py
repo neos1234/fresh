@@ -95,9 +95,12 @@ challenge_new = """        title = self._page.title() or ""
                 "body_excerpt": "",
             }
             with suppress(Exception):
-                self._last_challenge["body_excerpt"] = " ".join(
+                excerpt = " ".join(
                     (self._page.locator("body").inner_text(timeout=1500) or "").split()
-                )[:240]
+                )
+                excerpt = re.sub(r"\\b\\d{10,}\\b", "[номер]", excerpt)
+                excerpt = re.sub(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", "[почта]", excerpt, flags=re.I)
+                self._last_challenge["body_excerpt"] = excerpt[:240]
             raise RuntimeError("antibot challenge not passed")"""
 if source.count(challenge_old) != 1:
     raise SystemExit("Unexpected upstream antibot block; refusing to patch")
