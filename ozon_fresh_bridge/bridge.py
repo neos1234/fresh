@@ -9,6 +9,7 @@ import secrets
 import shutil
 import time
 from pathlib import Path
+from urllib.parse import quote
 import re
 
 from starlette.applications import Starlette
@@ -980,14 +981,16 @@ async def _search_fresh_category(query: str):
         if wait_seconds > 0:
             await asyncio.sleep(wait_seconds)
         try:
+            # Match the actual Fresh storefront URL shape exactly:
+            # /category/supermarket-25000/?miniapp=supermarket&text=<query>
+            # The query is URL-encoded so Cyrillic and reserved characters stay
+            # inside the text parameter. Keep the existing rating sort and cap.
+            search_url = (
+                "/category/supermarket-25000/?miniapp=supermarket"
+                f"&text={quote(query, safe='')}&sorting=rating"
+            )
             result = await _run_ozon(
-                lambda: catalog.search(
-                    query=query,
-                    category="supermarket-25000",
-                    filters={"miniapp": "supermarket"},
-                    sort="rating",
-                    limit=12,
-                )
+                lambda: catalog._paginate_tiles(search_url, 12)
             )
         except AntibotPausedError:
             raise
