@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 import re
+import random
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -156,6 +157,7 @@ _LAST_OZON_REQUEST_AT = 0.0
 
 # Shopping-list catalog searches are deliberately spaced out to reduce upstream load.
 _FRESH_SEARCH_MIN_INTERVAL_SECONDS = 15.0
+_FRESH_SEARCH_MAX_INTERVAL_SECONDS = 21.0
 _FRESH_SEARCH_LOCK = asyncio.Lock()
 _LAST_FRESH_SEARCH_AT = 0.0
 
@@ -966,7 +968,7 @@ async def bought_items_route(request: Request):
         clean_skus = [str(sku).strip() for sku in skus]
         if any(not sku.isdigit() for sku in clean_skus):
             return JSONResponse({"error": "Каждый SKU должен содержать только цифры"}, status_code=400)
-        result = await _run_ozon(lambda: catalog.bought_items(skus=clean_skus, scan_orders=50))
+        result = await _run_ozon(lambda: catalog.bought_items(skus=clean_skus, scan_orders=1))
         return JSONResponse(_dump(result))
     except Exception as err:
         _LOGGER.warning("Ozon received-items check failed: %s", err)
@@ -974,10 +976,11 @@ async def bought_items_route(request: Request):
 
 
 async def _search_fresh_category(query: str):
-    """Search only the Fresh supermarket category, at most once every 15 seconds."""
+    """Search only Fresh; keep a randomized 15–21 second gap between searches."""
     global _LAST_FRESH_SEARCH_AT
     async with _FRESH_SEARCH_LOCK:
-        wait_seconds = _FRESH_SEARCH_MIN_INTERVAL_SECONDS - (time.monotonic() - _LAST_FRESH_SEARCH_AT)
+        interval = random.uniform(_FRESH_SEARCH_MIN_INTERVAL_SECONDS, _FRESH_SEARCH_MAX_INTERVAL_SECONDS)
+        wait_seconds = interval - (time.monotonic() - _LAST_FRESH_SEARCH_AT)
         if wait_seconds > 0:
             await asyncio.sleep(wait_seconds)
         try:
@@ -990,7 +993,7 @@ async def _search_fresh_category(query: str):
                 f"&text={quote(query, safe='')}&sorting=rating"
             )
             result = await _run_ozon(
-                lambda: catalog._paginate_tiles(search_url, 12)
+                lambda: catalog._paginate_tiles(search_url, 25)
             )
         except AntibotPausedError:
             raise
@@ -1021,7 +1024,7 @@ async def match_route(request: Request):
 
         output = []
         for name in clean_names:
-            # One request per item, capped at 12 results, strictly within Fresh.
+            # One request per item, capped at 25 results, strictly within Fresh.
             found_by_sku = {}
             found = await _search_fresh_category(name)
             for item in found:
@@ -1062,7 +1065,7 @@ async def match_route(request: Request):
                     (score, item) for score, item in relevant
                     if str(getattr(item, "sku", "")).strip() != favorite_sku
                 ]
-            candidates.extend(item for _, item in relevant[:5 - len(candidates)])
+            candidates.extend(item for _, item in relevant[:25 - len(candidates)])
             output.append({
                 "query": name,
                 "source": source,
