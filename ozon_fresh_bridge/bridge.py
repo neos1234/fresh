@@ -956,6 +956,7 @@ async def _search_fresh_category(query: str):
                 lambda: catalog.search(
                     query=query,
                     category="supermarket-25000",
+                    filters={"miniapp": "supermarket"},
                     sort="rating",
                     limit=12,
                 )
