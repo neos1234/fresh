@@ -18,10 +18,10 @@ _STORE_VERSION = 1
 _INTERVAL = timedelta(minutes=1)
 
 _QUANTITY_RE = re.compile(
-    r"(?<![\\w])(?P<amount>\\d+(?:[.,]\\d+)?)\\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\\w])",
+    r"(?<![\w])(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\w])",
     re.IGNORECASE,
 )
-_PACK_RE = re.compile(r"(?<![\\w])(\\d+(?:[.,]\\d+)?)\\s*(кг|г|гр|л|мл)(?![\\w])", re.IGNORECASE)
+_PACK_RE = re.compile(r"(?<![\w])(\d+(?:[.,]\d+)?)\s*(кг|г|гр|л|мл)(?![\w])", re.IGNORECASE)
 
 
 def _parse_request(summary):
