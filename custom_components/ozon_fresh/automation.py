@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+import time
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
@@ -89,11 +90,14 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     store = Store(hass, _STORE_VERSION, f"ozon_fresh.shopping_list.{entry.entry_id}")
     saved = await store.async_load() or {}
     tracked = saved.get("tracked", {})
+    antibot_blocked_until = 0.0
     if not isinstance(tracked, dict):
         tracked = {}
 
     async def sync(_now=None):
-        nonlocal tracked
+        nonlocal tracked, antibot_blocked_until
+        if time.monotonic() < antibot_blocked_until:
+            return
         try:
             response = await hass.services.async_call(
                 "todo",
@@ -198,8 +202,15 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
 
             if changed:
                 await store.async_save({"tracked": tracked})
-        except Exception:
-            _LOGGER.exception("Automatic Ozon shopping-list synchronization failed")
+        except Exception as err:
+            error_text = str(err).casefold()
+            if "antibot challenge not passed" in error_text:
+                antibot_blocked_until = time.monotonic() + 15 * 60
+                _LOGGER.warning(
+                    "Ozon antibot challenge detected; shopping-list sync paused for 15 minutes"
+                )
+            else:
+                _LOGGER.exception("Automatic Ozon shopping-list synchronization failed")
 
     await sync()
     return async_track_time_interval(hass, sync, _INTERVAL)
