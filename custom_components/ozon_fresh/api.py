@@ -69,3 +69,7 @@ class OzonFreshApi:
     async def async_add_to_cart(self, items: list[dict]) -> dict:
         """Add only explicitly selected product SKUs to the cart."""
         return await self._request("/api/cart/add", payload={"items": items})
+
+    async def async_remove_from_cart(self, skus: list[str]) -> dict:
+        """Remove exact product SKUs from the cart."""
+        return await self._request("/api/cart/remove", payload={"skus": skus})
