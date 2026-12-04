@@ -31,6 +31,11 @@ _ANTIBOT_GUARD_FILE = _DATA / "antibot_guard.json"
 _OZON_LOCK = asyncio.Lock()
 
 
+class AntibotPausedError(RuntimeError):
+    """Local circuit-breaker response; no request was sent to Ozon."""
+
+
+
 def _restore_antibot_guard() -> None:
     """Restore the manual circuit-breaker state across Bridge restarts."""
     global _ANTIBOT_BLOCKED
@@ -113,9 +118,12 @@ async def _get_favorites_cached():
             _FAVORITES_CACHE = {"updated_at": time.time(), "items": snapshot}
             _LOGGER.info("Refreshed local Ozon favorites cache: %s items", len(snapshot))
             return snapshot
+        except AntibotPausedError:
+            _LOGGER.info("Favorites refresh skipped: local circuit breaker is open; using cached snapshot (%s items)", len(cached_items))
+            return cached_items
         except Exception:
             if _FAVORITES_CACHE["updated_at"] > 0:
-                _LOGGER.warning("Ozon favorites refresh failed; using cached snapshot")
+                _LOGGER.warning("Favorites refresh failed; using last local snapshot (%s items)", len(cached_items))
                 return cached_items
             raise
 
@@ -131,9 +139,9 @@ async def _run_ozon(operation):
     global _ANTIBOT_BLOCKED, _LAST_OZON_REQUEST_AT
     async with _OZON_LOCK:
         if _ANTIBOT_BLOCKED:
-            raise RuntimeError(
-                "Ozon access is paused after an antibot challenge. Open Ozon Fresh manually, "
-                "then use the explicit retry button in the Bridge interface."
+            raise AntibotPausedError(
+                "Local antibot circuit breaker is open; request was NOT sent to Ozon. "
+                "Use the explicit retry button in the Bridge interface."
             )
         elapsed = time.monotonic() - _LAST_OZON_REQUEST_AT
         wait_seconds = _OZON_MIN_INTERVAL_SECONDS - elapsed
@@ -569,6 +577,9 @@ async def login_start(request: Request):
                 "detail": getattr(step, "detail", None),
                 "step": _dump(step),
             })
+    except AntibotPausedError as err:
+        _LOGGER.info("Ozon login start skipped locally; no Ozon request sent: %s", err)
+        return JSONResponse({"error": str(err), "request_sent_to_ozon": False}, status_code=423)
     except Exception as err:
         _LOGGER.warning("Ozon login start failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=400)
@@ -644,6 +655,9 @@ async def login_code(request: Request):
 async def favorites_route(request: Request):
     try:
         return JSONResponse(await _favorites_payload())
+    except AntibotPausedError as err:
+        _LOGGER.info("Ozon favorites read skipped locally; no Ozon request sent: %s", err)
+        return JSONResponse({"error": str(err), "request_sent_to_ozon": False}, status_code=423)
     except Exception as err:
         _LOGGER.warning("Ozon favorites read failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=503)
@@ -817,6 +831,9 @@ async def match_route(request: Request):
                 "candidates": [_dump(item) for item in candidates],
             })
         return JSONResponse({"matches": output, "count": len(output)})
+    except AntibotPausedError as err:
+        _LOGGER.info("Ozon item matching skipped locally; no Ozon request sent: %s", err)
+        return JSONResponse({"error": str(err), "request_sent_to_ozon": False}, status_code=423)
     except Exception as err:
         _LOGGER.warning("Ozon item matching failed: %s", err)
         return JSONResponse({"error": str(err)}, status_code=503)
