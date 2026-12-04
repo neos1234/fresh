@@ -27,7 +27,40 @@ _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
 _ANTIBOT_COOLDOWN_SECONDS = 15 * 60
 _ANTIBOT_BLOCKED_UNTIL = 0.0
+_ANTIBOT_GUARD_FILE = _DATA / "antibot_guard.json"
 _OZON_LOCK = asyncio.Lock()
+
+
+def _restore_antibot_guard() -> None:
+    """Keep the Ozon cooldown across Bridge restarts."""
+    global _ANTIBOT_BLOCKED_UNTIL
+    try:
+        if not _ANTIBOT_GUARD_FILE.exists():
+            return
+        payload = json.loads(_ANTIBOT_GUARD_FILE.read_text(encoding="utf-8"))
+        remaining = float(payload.get("blocked_until", 0)) - time.time()
+        if remaining > 0:
+            _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + remaining
+            _LOGGER.warning(
+                "Restored Ozon antibot cooldown; upstream requests remain paused for %s seconds",
+                int(remaining) + 1,
+            )
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        _LOGGER.warning("Could not restore Ozon antibot cooldown state")
+
+
+def _save_antibot_guard() -> None:
+    """Persist only the cooldown deadline, never account data."""
+    temporary = _ANTIBOT_GUARD_FILE.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps({"blocked_until": time.time() + _ANTIBOT_COOLDOWN_SECONDS}),
+        encoding="utf-8",
+    )
+    temporary.chmod(0o600)
+    temporary.replace(_ANTIBOT_GUARD_FILE)
+
+
+_restore_antibot_guard()
 
 
 async def _run_ozon(operation):
@@ -47,6 +80,10 @@ async def _run_ozon(operation):
         except Exception as err:
             if "antibot challenge not passed" in str(err).casefold():
                 _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
+                try:
+                    _save_antibot_guard()
+                except OSError:
+                    _LOGGER.exception("Could not persist Ozon antibot cooldown")
                 _LOGGER.error(
                     "Ozon antibot challenge is active; pausing upstream requests for %s minutes",
                     _ANTIBOT_COOLDOWN_SECONDS // 60,
@@ -566,6 +603,8 @@ async def match_route(request: Request):
         try:
             favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
         except Exception as err:
+            if "antibot challenge not passed" in str(err).casefold():
+                raise
             _LOGGER.warning("Ozon favorites read failed during Fresh matching: %s", err)
             favorite_items = []
 
