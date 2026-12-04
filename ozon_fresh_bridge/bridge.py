@@ -25,6 +25,32 @@ _INGRESS_PORT = 8099
 _INTERNAL_PORT = 8098
 _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
+_ANTIBOT_COOLDOWN_SECONDS = 15 * 60
+_ANTIBOT_BLOCKED_UNTIL = 0.0
+
+
+async def _run_ozon(operation):
+    """Run one Ozon operation and pause all upstream traffic after an antibot block."""
+    global _ANTIBOT_BLOCKED_UNTIL
+    remaining = _ANTIBOT_BLOCKED_UNTIL - time.monotonic()
+    if remaining > 0:
+        raise RuntimeError(
+            "antibot challenge not passed; Ozon requests paused for "
+            f"{int(remaining) + 1} more seconds to avoid repeated challenge attempts"
+        )
+    try:
+        return await _run_ozon(operation)
+    except Exception as err:
+        if "antibot challenge not passed" in str(err).casefold():
+            _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
+            _LOGGER.error(
+                "Ozon antibot challenge is active; pausing upstream requests for %s minutes",
+                _ANTIBOT_COOLDOWN_SECONDS // 60,
+            )
+        raise
+
+
+
 
 def _load_api_token() -> str:
     """Create a private integration token once and keep it in add-on storage."""
@@ -277,17 +303,17 @@ def _similarity(query: str, title: str | None) -> float:
 
 
 async def _status_payload():
-    result = await run_blocking(session.session_status)
+    result = await _run_ozon(session.session_status)
     return _dump(result)
 
 
 async def _favorites_payload():
-    items = await run_blocking(lambda: favorites.list_favorites(limit=100))
+    items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
     return {"items": _dump(items), "count": len(items)}
 
 
 async def _search_payload(query: str):
-    items = await run_blocking(lambda: catalog.search(query=query, sort="rating", limit=12))
+    items = await _run_ozon(lambda: catalog.search(query=query, sort="rating", limit=12))
     return {"items": _dump(items), "count": len(items)}
 
 
@@ -359,7 +385,7 @@ async def login_start(request: Request):
             _LOGIN_LAST_ATTEMPT = login_key
             _LOGIN_LAST_ATTEMPT_AT = now
             _save_login_guard()
-            step = await run_blocking(lambda: session.start_login(login))
+            step = await _run_ozon(lambda: session.start_login(login))
             _LOGIN_PENDING = login_key
             _LOGIN_PENDING_AT = time.monotonic()
             _save_login_guard()
@@ -398,7 +424,7 @@ async def login_code(request: Request):
                     "error": "Сначала запросите код. Форма подтверждения без активного запроса заблокирована."
                 }, status_code=409)
             try:
-                result = await run_blocking(lambda: session.submit_login_code(code))
+                result = await _run_ozon(lambda: session.submit_login_code(code))
             except Exception as err:
                 error_text = str(err)
                 if "OZON_STEP_PENDING:" in error_text:
@@ -469,7 +495,7 @@ async def product_route(request):
     if not sku.isdigit():
         return JSONResponse({"error": "SKU должен содержать только цифры"}, status_code=400)
     try:
-        product = await run_blocking(lambda: catalog.product_details(sku))
+        product = await _run_ozon(lambda: catalog.product_details(sku))
         return JSONResponse(_dump(product))
     except Exception as err:
         _LOGGER.warning("Ozon product details failed: %s", err)
@@ -489,7 +515,7 @@ async def add_cart_route(request: Request):
             quantity = item.get("quantity")
             if not sku.isdigit() or not isinstance(quantity, int) or not 1 <= quantity <= 99:
                 return JSONResponse({"error": "Для каждого товара нужны числовой SKU и количество от 1 до 99"}, status_code=400)
-            result = await run_blocking(lambda s=sku, q=quantity: cart.set_cart_quantity(s, q))
+            result = await _run_ozon(lambda s=sku, q=quantity: cart.set_cart_quantity(s, q))
             results.append({"sku": sku, **_dump(result)})
         return JSONResponse({"items": results, "count": len(results), "order_placed": False})
     except Exception as err:
@@ -500,7 +526,7 @@ async def add_cart_route(request: Request):
 async def cart_route(request: Request):
     """Read back the Ozon cart; this never changes selection or places an order."""
     try:
-        result = await run_blocking(cart.get_cart)
+        result = await _run_ozon(cart.get_cart)
         return JSONResponse(_dump(result))
     except Exception as err:
         _LOGGER.warning("Ozon cart read failed: %s", err)
@@ -517,7 +543,7 @@ async def bought_items_route(request: Request):
         clean_skus = [str(sku).strip() for sku in skus]
         if any(not sku.isdigit() for sku in clean_skus):
             return JSONResponse({"error": "Каждый SKU должен содержать только цифры"}, status_code=400)
-        result = await run_blocking(lambda: catalog.bought_items(skus=clean_skus, scan_orders=50))
+        result = await _run_ozon(lambda: catalog.bought_items(skus=clean_skus, scan_orders=50))
         return JSONResponse(_dump(result))
     except Exception as err:
         _LOGGER.warning("Ozon received-items check failed: %s", err)
@@ -534,7 +560,7 @@ async def match_route(request: Request):
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
         try:
-            favorite_items = await run_blocking(lambda: favorites.list_favorites(limit=100))
+            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
         except Exception as err:
             _LOGGER.warning("Ozon favorites read failed during Fresh matching: %s", err)
             favorite_items = []
@@ -545,7 +571,7 @@ async def match_route(request: Request):
             # always scoped to the Fresh supermarket category.
             found_by_sku = {}
             for variant in _query_variants(name):
-                found = await run_blocking(
+                found = await _run_ozon(
                     lambda n=variant: catalog.search(
                         query=n,
                         category="supermarket-25000",
