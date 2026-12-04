@@ -140,19 +140,21 @@ def _save_login_guard() -> None:
 
 
 def _restore_login_guard() -> None:
-    """Restore OTP and retry cooldown after an add-on restart."""
-    global _LOGIN_PENDING, _LOGIN_PENDING_AT
+    """Restore only the resend cooldown; an OTP browser frame cannot survive a process restart."""
     global _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
     try:
         if not _LOGIN_GUARD_FILE.exists():
             return
         payload = json.loads(_LOGIN_GUARD_FILE.read_text(encoding="utf-8"))
         now_wall = time.time()
-        pending_at = float(payload.get("pending_at", 0))
-        pending_age = now_wall - pending_at
-        if payload.get("pending_hash") and 0 <= pending_age < _LOGIN_PENDING_TTL_SECONDS:
-            _LOGIN_PENDING = str(payload["pending_hash"])
-            _LOGIN_PENDING_AT = time.monotonic() - pending_age
+
+        # The pending marker used to be restored here, but the actual OzonID
+        # iframe exists only in the live Chromium page. After an add-on restart
+        # that page is gone, so accepting the old marker leads to
+        # "OzonID login frame never appeared" when the user submits the SMS code.
+        if payload.get("pending_hash"):
+            _LOGGER.info("Discarding pending Ozon OTP after restart; request a fresh code")
+
         last_at = float(payload.get("last_attempt_at", 0))
         last_age = now_wall - last_at
         if payload.get("last_attempt_hash") and 0 <= last_age < _LOGIN_COOLDOWN_SECONDS:
@@ -160,7 +162,6 @@ def _restore_login_guard() -> None:
             _LOGIN_LAST_ATTEMPT_AT = time.monotonic() - last_age
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         _LOGGER.warning("Could not restore Ozon login guard state; starting with an empty guard")
-
 
 _restore_login_guard()
 
