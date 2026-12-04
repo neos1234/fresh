@@ -585,6 +585,12 @@ async def challenge_verify_route(request: Request):
         if not result["signed_in"]:
             return JSONResponse({"error": "Страница открылась, но авторизация не подтверждена", "diagnostics": result}, status_code=409)
         _clear_antibot_guard()
+        # Exactly one upstream refresh is allowed after the user confirms the manual challenge.
+        refreshed = await _run_ozon(lambda: get_session().refresh())
+        if not refreshed:
+            _OZON_STATE.update({"state": "auth_expired", "checked_at": time.time(), "diagnostics": result})
+            _save_ozon_state()
+            return JSONResponse({"error": "Проверка пройдена, но Ozon не подтвердил действующую сессию", "diagnostics": result}, status_code=409)
         return JSONResponse({"ok": True, "signed_in": True, "user_id": result["user_id"], "diagnostics": result})
     except Exception as err:
         return JSONResponse({"error": str(err)[:300]}, status_code=503)
