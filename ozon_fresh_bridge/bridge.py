@@ -169,15 +169,41 @@ async def _run_ozon(operation):
             await asyncio.sleep(wait_seconds)
         _LAST_OZON_REQUEST_AT = time.monotonic()
         try:
-            return await run_blocking(operation)
+            result = await run_blocking(operation)
+            _OZON_STATE.update({"state": "authenticated" if getattr(result, "signed_in", False) else "available", "checked_at": time.time(), "diagnostics": {}})
+            _save_ozon_state()
+            return result
         except Exception as err:
-            if "antibot challenge not passed" in str(err).casefold():
+            name = type(err).__name__
+            message = str(err)
+            lowered = message.casefold()
+            if "antibot challenge not passed" in lowered or "abt-challenge" in lowered:
+                state = "antibot"
                 _ANTIBOT_BLOCKED = True
                 try:
                     _save_antibot_guard()
                 except OSError:
                     _LOGGER.exception("Could not persist Ozon antibot guard")
-                _LOGGER.error("Ozon antibot challenge is active; automatic upstream requests disabled")
+                _LOGGER.error("Ozon antibot challenge confirmed by browser session; automatic upstream requests disabled")
+            elif "sessionexpired" in name.casefold() or "signed out" in lowered or "anonymous" in lowered:
+                state = "auth_expired"
+            elif any(token in (name + " " + lowered).casefold() for token in ("timeout", "connectionerror", "connecterror", "network")):
+                state = "network_error"
+            else:
+                state = "upstream_error"
+            diagnostics = {"error_type": name, "message": message[:300], "http_status": None, "url": None, "title": None, "body_excerpt": None}
+            try:
+                browser_session = await run_blocking(get_session)
+                browser_data = getattr(browser_session, "_last_challenge", None) or {}
+                diagnostics.update({key: browser_data.get(key) for key in ("http_status", "url", "title", "body_excerpt")})
+            except Exception:
+                pass
+            _OZON_STATE.update({"state": state, "checked_at": time.time(), "diagnostics": diagnostics})
+            try:
+                _save_ozon_state()
+            except OSError:
+                _LOGGER.exception("Could not persist Ozon diagnostics")
+            _LOGGER.warning("Ozon operation classified as %s: %s", state, diagnostics)
             raise
 
 
