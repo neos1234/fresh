@@ -208,12 +208,18 @@ def _token_stem(token: str) -> str:
 
 
 def _similarity(query: str, title: str | None) -> float:
-    """Measure query-token coverage using Russian word stems, not characters."""
+    """Measure product-token coverage, including common grocery synonyms."""
+    synonyms = ({"хлеб", "батон", "булка", "буханка"},)
     query_tokens = {_token_stem(token) for token in _content_tokens(query)}
     title_tokens = {_token_stem(token) for token in _content_tokens(title or "")}
     if not query_tokens or not title_tokens:
         return 0.0
-    return sum(1 for token in query_tokens if token in title_tokens) / len(query_tokens)
+    direct = sum(1 for token in query_tokens if token in title_tokens)
+    synonym_hits = 0
+    for group in synonyms:
+        if query_tokens.intersection(group) and title_tokens.intersection(group):
+            synonym_hits += 1
+    return min(1.0, (direct + synonym_hits) / len(query_tokens))
 
 
 async def _status_payload():
