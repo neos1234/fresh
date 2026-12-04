@@ -522,7 +522,7 @@ async def match_route(request: Request):
                 (_similarity(name, item.title), item)
                 for item in favorite_items
                 if getattr(item, "title", None)
-                and str(getattr(item, "sku", "")).strip() in fresh_skus
+                and str(getattr(item, "sku", "")).strip().isdigit()
                 and _similarity(name, item.title) >= 0.5
             ]
             favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
