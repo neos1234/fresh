@@ -62,16 +62,26 @@ def _clear_antibot_guard() -> None:
 
 _restore_antibot_guard()
 
+# Be deliberately gentle with Ozon: every upstream operation, including reads
+# and cart updates, is separated by at least ten seconds.
+_OZON_MIN_INTERVAL_SECONDS = 10.0
+_LAST_OZON_REQUEST_AT = 0.0
+
 
 async def _run_ozon(operation):
-    """Serialize Ozon traffic and require an explicit retry after an antibot block."""
-    global _ANTIBOT_BLOCKED
+    """Serialize and rate-limit all Ozon traffic; require explicit retry after antibot."""
+    global _ANTIBOT_BLOCKED, _LAST_OZON_REQUEST_AT
     async with _OZON_LOCK:
         if _ANTIBOT_BLOCKED:
             raise RuntimeError(
                 "Ozon access is paused after an antibot challenge. Open Ozon Fresh manually, "
                 "then use the explicit retry button in the Bridge interface."
             )
+        elapsed = time.monotonic() - _LAST_OZON_REQUEST_AT
+        wait_seconds = _OZON_MIN_INTERVAL_SECONDS - elapsed
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+        _LAST_OZON_REQUEST_AT = time.monotonic()
         try:
             return await run_blocking(operation)
         except Exception as err:
@@ -684,7 +694,8 @@ async def match_route(request: Request):
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
         try:
-            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
+            # Read a small favorites page once per batch; do not fan out aliases.
+            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=12))
         except Exception as err:
             if "antibot challenge not passed" in str(err).casefold():
                 raise
@@ -693,22 +704,20 @@ async def match_route(request: Request):
 
         output = []
         for name in clean_names:
-            # Search the original wording and a small set of exact grocery synonyms,
-            # always scoped to the Fresh supermarket category.
+            # One request per item, capped at 12 results, strictly within Fresh.
             found_by_sku = {}
-            for variant in _query_variants(name):
-                found = await _run_ozon(
-                    lambda n=variant: catalog.search(
-                        query=n,
-                        category="supermarket-25000",
-                        sort="rating",
-                        limit=36,
-                    )
+            found = await _run_ozon(
+                lambda n=name: catalog.search(
+                    query=n,
+                    category="supermarket-25000",
+                    sort="rating",
+                    limit=12,
                 )
-                for item in found:
-                    sku = str(getattr(item, "sku", "")).strip()
-                    if sku.isdigit():
-                        found_by_sku[sku] = item
+            )
+            for item in found:
+                sku = str(getattr(item, "sku", "")).strip()
+                if sku.isdigit():
+                    found_by_sku[sku] = item
 
             relevant = [
                 (_similarity(name, item.title), item)
