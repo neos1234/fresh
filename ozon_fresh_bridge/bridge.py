@@ -481,7 +481,8 @@ def _is_primary_grocery_match(query: str, title: str | None) -> bool:
                 equivalents.update(alias)
     title_tokens = [
         _token_stem(token)
-        for token in _content_tokens(title or "")
+        for token in _normalise(title or "").split()
+        if len(token) >= 3 and token not in _MATCH_STOP_WORDS
     ]
     try:
         position = next(i for i, token in enumerate(title_tokens) if token in equivalents)
@@ -1043,6 +1044,7 @@ async def match_route(request: Request):
                 if (item.get("title") if isinstance(item, dict) else getattr(item, "title", None))
                 and str(item.get("sku", "") if isinstance(item, dict) else getattr(item, "sku", "")).strip() in fresh_skus
                 and _similarity(name, item.get("title") if isinstance(item, dict) else item.title) >= 0.6
+                and _is_primary_grocery_match(name, item.get("title") if isinstance(item, dict) else item.title)
             ]
             favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
 
