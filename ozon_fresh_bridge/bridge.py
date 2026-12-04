@@ -328,7 +328,7 @@ async function status(){try{const d=await api('api/status');if(d.antibot_blocked
 $('delete-profile').onclick=async()=>{if(!confirm('Удалить сохранённый профиль Ozon? Сессия и cookies будут удалены с устройства дополнения. Для дальнейшей работы потребуется повторный вход.'))return;const b=$('delete-profile');b.disabled=true;show('status','Удаляю сохранённую авторизацию…');try{const d=await api('api/delete-profile',{});show('status',d.detail||'Профиль авторизации удалён.');$('login').hidden=false;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').reset();}catch(e){show('status',e.message)}finally{b.disabled=false}};
 let challengeTimer=null;
 async function refreshChallenge(){ $('challenge-screen').src='api/challenge/screen?t='+Date.now(); }
-$('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;try{const r=await fetch('api/challenge/screen');if(!r.ok)throw Error('Chromium Bridge не держит открытое окно проверки. Смотрите диагностику.');$('challenge-panel').hidden=false;await refreshChallenge();if(challengeTimer)clearInterval(challengeTimer);challengeTimer=setInterval(refreshChallenge,1800);show('status','Открыто окно Chromium Bridge. Пройдите проверку и нажмите «Проверить результат».');}catch(e){show('status',e.message)}finally{b.disabled=false}};
+$('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;show('status','Открываю Ozon в профиле Chromium Bridge…');try{const d=await api('api/challenge/open',{});$('challenge-panel').hidden=false;show('challenge-info',d.last_challenge||{url:d.url,title:d.title,challenge:d.challenge});await refreshChallenge();if(challengeTimer)clearInterval(challengeTimer);challengeTimer=setInterval(refreshChallenge,1800);show('status','Открыто окно Chromium Bridge. Если Ozon показывает проверку, пройдите её вручную и нажмите «Проверить результат».');}catch(e){show('status',e.message);if(e.payload&&e.payload.diagnostics)show('challenge-info',e.payload.diagnostics)}finally{b.disabled=false}};
 $('challenge-screen').onclick=async e=>{const r=e.currentTarget.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1366;const y=(e.clientY-r.top)/r.height*900;try{await api('api/challenge/click',{x,y});await refreshChallenge()}catch(x){show('challenge-info',x.message)}};
 $('challenge-send').onclick=async()=>{try{await api('api/challenge/type',{text:$('challenge-text').value});$('challenge-text').value='';await refreshChallenge()}catch(e){show('challenge-info',e.message)}};
 $('challenge-verify').onclick=async()=>{try{const d=await api('api/challenge/verify',{});if(challengeTimer)clearInterval(challengeTimer);$('challenge-panel').hidden=true;$('antibot-notice').hidden=true;$('retry-ozon').hidden=true;show('status','Сессия подтверждена. Аккаунт: '+d.user_id);await status()}catch(e){show('challenge-info',e.message);await refreshChallenge()}};
@@ -513,6 +513,46 @@ async def status_route(request: Request):
                 "detail": "Ozon antibot challenge is active; automatic requests are paused.",
             })
         return JSONResponse({"signed_in": False, "detail": str(err)}, status_code=503)
+
+
+async def challenge_open_route(request: Request):
+    """Open Ozon once in the add-on's own persistent Chromium after an explicit user click."""
+    global _LAST_OZON_REQUEST_AT
+    try:
+        def open_browser():
+            browser_session = get_session()
+            try:
+                browser_session._ensure_browser()
+            except RuntimeError as err:
+                if "antibot challenge not passed" not in str(err).casefold():
+                    raise
+            page = getattr(browser_session, "_page", None)
+            if page is None:
+                raise RuntimeError("Chromium не создал страницу Ozon")
+            title = page.title() or ""
+            return {
+                "url": page.url,
+                "title": title[:240],
+                "challenge": bool(re.search(r"antibot|captcha|доступ ограничен|проверяем ваш браузер", title, re.I)),
+                "last_challenge": getattr(browser_session, "_last_challenge", {}),
+            }
+
+        async with _OZON_LOCK:
+            wait_seconds = _OZON_MIN_INTERVAL_SECONDS - (time.monotonic() - _LAST_OZON_REQUEST_AT)
+            if wait_seconds > 0:
+                await asyncio.sleep(wait_seconds)
+            _LAST_OZON_REQUEST_AT = time.monotonic()
+            result = await run_blocking(open_browser)
+        _OZON_STATE.update({
+            "state": "antibot" if result["challenge"] else "manual_review",
+            "checked_at": time.time(),
+            "diagnostics": result.get("last_challenge") or {"url": result["url"], "title": result["title"]},
+        })
+        _save_ozon_state()
+        return JSONResponse({"ok": True, **result})
+    except Exception as err:
+        _LOGGER.warning("Manual Chromium open failed: %s", err)
+        return JSONResponse({"error": str(err)[:300], "diagnostics": _OZON_STATE.get("diagnostics", {})}, status_code=503)
 
 
 async def challenge_screen_route(request: Request):
@@ -1019,6 +1059,7 @@ ingress_app = Starlette(routes=[
     Route("/", home, methods=["GET"]),
     Route("/api/status", status_route, methods=["GET"]),
     Route("/api/retry-ozon", retry_ozon_route, methods=["POST"]),
+    Route("/api/challenge/open", challenge_open_route, methods=["POST"]),
     Route("/api/challenge/screen", challenge_screen_route, methods=["GET"]),
     Route("/api/challenge/click", challenge_click_route, methods=["POST"]),
     Route("/api/challenge/type", challenge_type_route, methods=["POST"]),
