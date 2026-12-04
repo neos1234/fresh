@@ -94,14 +94,16 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     antibot_blocked_until = 0.0
     timeout_retry_after = 0.0
     sync_in_progress = False
+    sync_requested = False
     if not isinstance(tracked, dict):
         tracked = {}
 
     async def sync(_now=None):
-        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress
-        # Never start another long Ozon lookup while the previous poll is running.
+        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress, sync_requested
+        # Collapse changes arriving during a running lookup into one immediate follow-up pass.
         if sync_in_progress:
-            _LOGGER.debug("Shopping-list sync skipped: previous run is still active")
+            sync_requested = True
+            _LOGGER.debug("Shopping-list change queued: previous sync is still active")
             return
         if time.monotonic() < antibot_blocked_until or time.monotonic() < timeout_retry_after:
             return
@@ -265,6 +267,21 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 _LOGGER.exception("Automatic Ozon shopping-list synchronization failed")
         finally:
             sync_in_progress = False
+            if sync_requested:
+                sync_requested = False
+                hass.async_create_task(sync())
 
+    def handle_list_state_change(event):
+        if event.data.get("entity_id") == _ENTITY_ID:
+            _LOGGER.debug("Shopping list changed; starting an immediate Ozon Fresh sync")
+            hass.async_create_task(sync())
+
+    unsubscribe_state = hass.bus.async_listen("state_changed", handle_list_state_change)
     await sync()
-    return async_track_time_interval(hass, sync, _INTERVAL)
+    unsubscribe_interval = async_track_time_interval(hass, sync, _INTERVAL)
+
+    def unsubscribe():
+        unsubscribe_state()
+        unsubscribe_interval()
+
+    return unsubscribe
