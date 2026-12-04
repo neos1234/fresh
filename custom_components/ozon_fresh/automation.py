@@ -123,6 +123,44 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 if item.get("uid") and item.get("summary")
                 and item.get("status", "needs_action") == "needs_action"
             }
+            completed_response = await hass.services.async_call(
+                "todo",
+                "get_items",
+                {"entity_id": _ENTITY_ID, "status": "completed"},
+                blocking=True,
+                return_response=True,
+            )
+            completed_raw = (
+                completed_response.get(_ENTITY_ID, {}).get("items", [])
+                if isinstance(completed_response, dict) else []
+            )
+            completed = {
+                str(item.get("uid")): item
+                for item in completed_raw
+                if item.get("uid") and item.get("summary")
+            }
+
+            # Checking an item off removes its exact tracked SKU from Fresh.
+            # If another still-active list row refers to the same SKU, keep it.
+            checked_off = [
+                (uid, value) for uid, value in tracked.items()
+                if uid in completed and value.get("sku")
+            ]
+            for uid, value in checked_off:
+                sku = str(value["sku"])
+                used_by_active_row = any(
+                    other_uid != uid
+                    and str(other_value.get("sku", "")) == sku
+                    and other_uid in active
+                    for other_uid, other_value in tracked.items()
+                )
+                if not used_by_active_row:
+                    await api.async_remove_from_cart([sku])
+                    _LOGGER.info(
+                        "Checked-off shopping-list item removed from Ozon Fresh cart: %s (SKU %s)",
+                        value.get("summary", completed[uid].get("summary", "")), sku,
+                    )
+                tracked.pop(uid, None)
 
             # Remove only items whose exact SKU has a confirmed received=True result.
             received_by_sku = {}
