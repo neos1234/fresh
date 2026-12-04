@@ -39,7 +39,7 @@ async def _run_ozon(operation):
             f"{int(remaining) + 1} more seconds to avoid repeated challenge attempts"
         )
     try:
-        return await _run_ozon(operation)
+        return await run_blocking(operation)
     except Exception as err:
         if "antibot challenge not passed" in str(err).casefold():
             _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
