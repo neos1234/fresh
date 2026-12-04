@@ -91,7 +91,7 @@ async def _get_favorites_cached():
     global _FAVORITES_CACHE
     cached_items = _FAVORITES_CACHE["items"]
     age = time.time() - _FAVORITES_CACHE["updated_at"]
-    if cached_items and age < _FAVORITES_CACHE_TTL_SECONDS:
+    if _FAVORITES_CACHE["updated_at"] > 0 and age < _FAVORITES_CACHE_TTL_SECONDS:
         return cached_items
 
     async with _FAVORITES_CACHE_LOCK:
@@ -114,7 +114,7 @@ async def _get_favorites_cached():
             _LOGGER.info("Refreshed local Ozon favorites cache: %s items", len(snapshot))
             return snapshot
         except Exception:
-            if cached_items:
+            if _FAVORITES_CACHE["updated_at"] > 0:
                 _LOGGER.warning("Ozon favorites refresh failed; using cached snapshot")
                 return cached_items
             raise
