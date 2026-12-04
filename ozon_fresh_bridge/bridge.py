@@ -62,6 +62,64 @@ def _clear_antibot_guard() -> None:
 
 _restore_antibot_guard()
 
+_FAVORITES_CACHE_FILE = _DATA / "favorites_cache.json"
+_FAVORITES_CACHE_TTL_SECONDS = 30 * 60
+_FAVORITES_CACHE_LOCK = asyncio.Lock()
+_FAVORITES_CACHE = {"updated_at": 0.0, "items": []}
+
+
+def _read_favorites_cache():
+    """Load the last successful favorites snapshot from add-on storage."""
+    global _FAVORITES_CACHE
+    try:
+        if _FAVORITES_CACHE_FILE.exists():
+            payload = json.loads(_FAVORITES_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                _FAVORITES_CACHE = {
+                    "updated_at": float(payload.get("updated_at", 0)),
+                    "items": payload["items"],
+                }
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        _LOGGER.warning("Could not read cached Ozon favorites")
+
+
+_read_favorites_cache()
+
+
+async def _get_favorites_cached():
+    """Return local favorites; refresh from Ozon no more than once per 30 minutes."""
+    global _FAVORITES_CACHE
+    cached_items = _FAVORITES_CACHE["items"]
+    age = time.time() - _FAVORITES_CACHE["updated_at"]
+    if cached_items and age < _FAVORITES_CACHE_TTL_SECONDS:
+        return cached_items
+
+    async with _FAVORITES_CACHE_LOCK:
+        cached_items = _FAVORITES_CACHE["items"]
+        age = time.time() - _FAVORITES_CACHE["updated_at"]
+        if cached_items and age < _FAVORITES_CACHE_TTL_SECONDS:
+            return cached_items
+        try:
+            upstream_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
+            snapshot = [_dump(item) for item in upstream_items]
+            _DATA.mkdir(parents=True, exist_ok=True)
+            temporary = _FAVORITES_CACHE_FILE.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps({"updated_at": time.time(), "items": snapshot}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            temporary.chmod(0o600)
+            temporary.replace(_FAVORITES_CACHE_FILE)
+            _FAVORITES_CACHE = {"updated_at": time.time(), "items": snapshot}
+            _LOGGER.info("Refreshed local Ozon favorites cache: %s items", len(snapshot))
+            return snapshot
+        except Exception:
+            if cached_items:
+                _LOGGER.warning("Ozon favorites refresh failed; using cached snapshot")
+                return cached_items
+            raise
+
+
 # Be deliberately gentle with Ozon: every upstream operation, including reads
 # and cart updates, is separated by at least ten seconds.
 _OZON_MIN_INTERVAL_SECONDS = 10.0
@@ -363,8 +421,8 @@ async def _status_payload():
 
 
 async def _favorites_payload():
-    items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
-    return {"items": _dump(items), "count": len(items)}
+    items = await _get_favorites_cached()
+    return {"items": items, "count": len(items), "cached": True}
 
 
 async def _search_payload(query: str):
@@ -694,8 +752,8 @@ async def match_route(request: Request):
         if not clean_names:
             return JSONResponse({"matches": [], "count": 0})
         try:
-            # Read a small favorites page once per batch; do not fan out aliases.
-            favorite_items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
+            # Favorites are served from a persistent local snapshot and refreshed at most every 30 minutes.
+            favorite_items = await _get_favorites_cached()
         except Exception as err:
             if "antibot challenge not passed" in str(err).casefold():
                 raise
@@ -731,11 +789,11 @@ async def match_route(request: Request):
             # through the Fresh-only category search above.
             fresh_skus = set(found_by_sku)
             favorite_matches = [
-                (_similarity(name, item.title), item)
+                (_similarity(name, item.get("title") if isinstance(item, dict) else item.title), item)
                 for item in favorite_items
-                if getattr(item, "title", None)
-                and str(getattr(item, "sku", "")).strip() in fresh_skus
-                and _similarity(name, item.title) >= 0.6
+                if (item.get("title") if isinstance(item, dict) else getattr(item, "title", None))
+                and str(item.get("sku", "") if isinstance(item, dict) else getattr(item, "sku", "")).strip() in fresh_skus
+                and _similarity(name, item.get("title") if isinstance(item, dict) else item.title) >= 0.6
             ]
             favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
 
@@ -743,7 +801,7 @@ async def match_route(request: Request):
             source = "ozon_fresh_category"
             if favorite_matches:
                 favorite = favorite_matches[0][1]
-                favorite_sku = str(getattr(favorite, "sku", "")).strip()
+                favorite_sku = str(favorite.get("sku", "") if isinstance(favorite, dict) else getattr(favorite, "sku", "")).strip()
                 candidates.append(favorite)
                 source = "ozon_fresh_favorites"
                 relevant = [
