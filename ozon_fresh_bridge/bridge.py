@@ -463,6 +463,33 @@ def _query_variants(query: str, limit: int = 4) -> list[str]:
     return variants
 
 
+def _is_primary_grocery_match(query: str, title: str | None) -> bool:
+    """Reject single-word matches where the requested grocery is only a late ingredient.
+
+    For example, "картошка" must not match baby fish-and-vegetable puree
+    merely because "картофель" appears at the end of its title. A product
+    title may contain a leading brand/type, so allow the matching word among
+    the first four title tokens.
+    """
+    query_tokens = _phrase_tokens(query)
+    if len(query_tokens) != 1:
+        return True
+    equivalents = set(query_tokens)
+    for group in _SYNONYM_TOKEN_GROUPS:
+        if any(alias.issubset(query_tokens) for alias in group):
+            for alias in group:
+                equivalents.update(alias)
+    title_tokens = [
+        _token_stem(token)
+        for token in _content_tokens(title or "")
+    ]
+    try:
+        position = next(i for i, token in enumerate(title_tokens) if token in equivalents)
+    except StopIteration:
+        return False
+    return position < 4
+
+
 def _similarity(query: str, title: str | None) -> float:
     """Score product-name relevance using morphology and phrase-level grocery synonyms."""
     query_tokens = _phrase_tokens(query)
@@ -1002,6 +1029,7 @@ async def match_route(request: Request):
                 (_similarity(name, item.title), item)
                 for item in found_by_sku.values()
                 if getattr(item, "title", None)
+                and _is_primary_grocery_match(name, item.title)
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.6]
             relevant.sort(key=lambda pair: pair[0], reverse=True)
