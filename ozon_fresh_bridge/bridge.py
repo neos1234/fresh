@@ -563,7 +563,7 @@ async def match_route(request: Request):
                 for item in found_by_sku.values()
                 if getattr(item, "title", None)
             ]
-            relevant = [(score, item) for score, item in relevant if score >= 0.5]
+            relevant = [(score, item) for score, item in relevant if score >= 0.6]
             relevant.sort(key=lambda pair: pair[0], reverse=True)
 
             # A favorite can win only if its exact SKU was independently found
@@ -574,7 +574,7 @@ async def match_route(request: Request):
                 for item in favorite_items
                 if getattr(item, "title", None)
                 and str(getattr(item, "sku", "")).strip() in fresh_skus
-                and _similarity(name, item.title) >= 0.5
+                and _similarity(name, item.title) >= 0.6
             ]
             favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
 
