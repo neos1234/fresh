@@ -363,7 +363,7 @@ async def _status_payload():
 
 
 async def _favorites_payload():
-    items = await _run_ozon(lambda: favorites.list_favorites(limit=100))
+    items = await _run_ozon(lambda: favorites.list_favorites(limit=12))
     return {"items": _dump(items), "count": len(items)}
 
 
@@ -755,7 +755,7 @@ async def match_route(request: Request):
                 "query": name,
                 "source": source,
                 "favorite_match": bool(favorite_matches),
-                "search_variants": _query_variants(name),
+                "search_variants": [name],
                 "candidates": [_dump(item) for item in candidates],
             })
         return JSONResponse({"matches": output, "count": len(output)})
