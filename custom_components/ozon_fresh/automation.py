@@ -16,7 +16,7 @@ from .const import CONF_API_TOKEN, CONF_BRIDGE_URL
 _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
-_INTERVAL = timedelta(minutes=5)
+_INTERVAL = timedelta(minutes=2)
 _TIMEOUT_BACKOFF = timedelta(minutes=10)
 
 _QUANTITY_RE = re.compile(
