@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import secrets
+import shutil
 import time
 from pathlib import Path
 import re
@@ -179,6 +180,8 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p id="antibot-notice" class="danger" hidden>Ozon отклонил запрос Bridge. Автоматические запросы остановлены до вашего явного повторного запуска.</p>
 <p><a href="https://www.ozon.ru/category/supermarket-25000" target="_blank" rel="noopener noreferrer">Открыть официальный Ozon Fresh</a></p>
 <button id="retry-ozon" type="button" hidden>Проверить подключение ещё раз</button>
+<p>Чтобы отвязать аккаунт Ozon от этого дополнения, можно удалить сохранённый профиль авторизации. После этого потребуется войти заново.</p>
+<button id="delete-profile" type="button" class="danger">Удалить профиль авторизации</button>
 </section>
 <section><h2>1. Авторизация</h2>
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
@@ -199,6 +202,7 @@ const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok){const err=Error(d.error||'Ошибка запроса');err.payload=d;err.status=r.status;throw err}return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 async function status(){try{const d=await api('api/status');if(d.antibot_blocked){$('antibot-notice').hidden=false;$('retry-ozon').hidden=false;$('login').hidden=true;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;show('status','Автоматический доступ к Ozon остановлен после антибот-проверки. Для покупок откройте официальный Ozon Fresh.');return;}if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
+$('delete-profile').onclick=async()=>{if(!confirm('Удалить сохранённый профиль Ozon? Сессия и cookies будут удалены с устройства дополнения. Для дальнейшей работы потребуется повторный вход.'))return;const b=$('delete-profile');b.disabled=true;show('status','Удаляю сохранённую авторизацию…');try{const d=await api('api/delete-profile',{});show('status',d.detail||'Профиль авторизации удалён.');$('login').hidden=false;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').reset();}catch(e){show('status',e.message)}finally{b.disabled=false}};
 $('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;show('status','Выполняю одну проверку подключения…');try{await api('api/retry-ozon',{});$('antibot-notice').hidden=true;b.hidden=true;await status();}catch(e){show('status',e.message);await status();}finally{b.disabled=false}};
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите полученный SMS-код.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
@@ -389,6 +393,33 @@ async def retry_ozon_route(request: Request):
     except Exception as err:
         _LOGGER.warning("Explicit Ozon retry failed: %s", err)
         return JSONResponse({"error": str(err), "antibot_blocked": _ANTIBOT_BLOCKED}, status_code=503)
+
+
+async def delete_profile_route(request: Request):
+    """Delete only the persisted Chromium authorization profile after explicit confirmation."""
+    global _LOGIN_PENDING, _LOGIN_PENDING_AT, _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
+    try:
+        async with _OZON_LOCK:
+            profile = (_DATA / "profile").resolve()
+            if profile != Path("/data/profile") or not profile.is_dir():
+                return JSONResponse({
+                    "ok": True,
+                    "detail": "Профиль авторизации уже отсутствует. Можно выполнить новый вход.",
+                })
+            shutil.rmtree(profile)
+            _LOGIN_PENDING = None
+            _LOGIN_PENDING_AT = 0.0
+            _LOGIN_LAST_ATTEMPT = None
+            _LOGIN_LAST_ATTEMPT_AT = 0.0
+            _LOGIN_GUARD_FILE.unlink(missing_ok=True)
+            _DATA.mkdir(parents=True, exist_ok=True)
+            return JSONResponse({
+                "ok": True,
+                "detail": "Профиль авторизации и cookies удалены. API-токен и список покупок не затронуты. Для работы с Ozon войдите заново.",
+            })
+    except Exception as err:
+        _LOGGER.exception("Could not delete Ozon authorization profile")
+        return JSONResponse({"error": f"Не удалось удалить профиль авторизации: {err}"}, status_code=500)
 
 
 async def login_start(request: Request):
@@ -740,6 +771,7 @@ ingress_app = Starlette(routes=[
     Route("/", home, methods=["GET"]),
     Route("/api/status", status_route, methods=["GET"]),
     Route("/api/retry-ozon", retry_ozon_route, methods=["POST"]),
+    Route("/api/delete-profile", delete_profile_route, methods=["POST"]),
     Route("/api/login/start", login_start, methods=["POST"]),
     Route("/api/login/code", login_code, methods=["POST"]),
     Route("/api/favorites", favorites_route, methods=["GET"]),
