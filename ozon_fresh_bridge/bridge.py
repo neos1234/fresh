@@ -399,20 +399,19 @@ async def delete_profile_route(request: Request):
     """Delete only the persisted Chromium authorization profile after explicit confirmation."""
     global _LOGIN_PENDING, _LOGIN_PENDING_AT, _LOGIN_LAST_ATTEMPT, _LOGIN_LAST_ATTEMPT_AT
     try:
-        async with _OZON_LOCK:
-            profile = (_DATA / "profile").resolve()
-            if profile != Path("/data/profile") or not profile.is_dir():
-                return JSONResponse({
-                    "ok": True,
-                    "detail": "Профиль авторизации уже отсутствует. Можно выполнить новый вход.",
-                })
-            shutil.rmtree(profile)
-            _LOGIN_PENDING = None
-            _LOGIN_PENDING_AT = 0.0
-            _LOGIN_LAST_ATTEMPT = None
-            _LOGIN_LAST_ATTEMPT_AT = 0.0
-            _LOGIN_GUARD_FILE.unlink(missing_ok=True)
-            _DATA.mkdir(parents=True, exist_ok=True)
+        async with _LOGIN_LOCK:
+            async with _OZON_LOCK:
+                profile = (_DATA / "profile").resolve()
+                if profile != Path("/data/profile"):
+                    raise RuntimeError("Отказано: путь профиля не совпадает с /data/profile")
+                if profile.is_dir():
+                    shutil.rmtree(profile)
+                _LOGIN_PENDING = None
+                _LOGIN_PENDING_AT = 0.0
+                _LOGIN_LAST_ATTEMPT = None
+                _LOGIN_LAST_ATTEMPT_AT = 0.0
+                _LOGIN_GUARD_FILE.unlink(missing_ok=True)
+                _DATA.mkdir(parents=True, exist_ok=True)
             return JSONResponse({
                 "ok": True,
                 "detail": "Профиль авторизации и cookies удалены. API-токен и список покупок не затронуты. Для работы с Ozon войдите заново.",
