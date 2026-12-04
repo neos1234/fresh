@@ -28,7 +28,7 @@ class OzonFreshApi:
                     f"{self._base_url}{path}",
                     json=payload,
                     headers=self._headers,
-                    timeout=aiohttp.ClientTimeout(total=120),
+                    timeout=aiohttp.ClientTimeout(total=300),
                 )
             async with request as response:
                 result = await response.json(content_type=None)
