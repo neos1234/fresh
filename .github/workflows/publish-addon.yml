@@ -1,5 +1,6 @@
 name: Publish Ozon Fresh Bridge
 # Build is triggered by Bridge changes on main or manual workflow dispatch.
+# Publish uses the version declared in ozon_fresh_bridge/config.yaml.
 
 on:
   push:
