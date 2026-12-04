@@ -372,6 +372,12 @@ async def status_route(request: Request):
         return JSONResponse(await _status_payload())
     except Exception as err:
         _LOGGER.warning("Ozon session status failed: %s", err)
+        if _ANTIBOT_BLOCKED:
+            return JSONResponse({
+                "signed_in": False,
+                "antibot_blocked": True,
+                "detail": "Ozon antibot challenge is active; automatic requests are paused.",
+            })
         return JSONResponse({"signed_in": False, "detail": str(err)}, status_code=503)
 
 
