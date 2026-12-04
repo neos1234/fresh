@@ -36,7 +36,8 @@ def _restore_antibot_guard() -> None:
     try:
         if _ANTIBOT_GUARD_FILE.exists():
             payload = json.loads(_ANTIBOT_GUARD_FILE.read_text(encoding="utf-8"))
-            _ANTIBOT_BLOCKED = bool(payload.get("blocked", False))
+            legacy_deadline = float(payload.get("blocked_until", 0))
+            _ANTIBOT_BLOCKED = bool(payload.get("blocked", False)) or legacy_deadline > time.time()
             if _ANTIBOT_BLOCKED:
                 _LOGGER.warning("Restored Ozon antibot lock; upstream requests stay paused until manual retry")
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
