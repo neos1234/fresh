@@ -25,69 +25,61 @@ _INGRESS_PORT = 8099
 _INTERNAL_PORT = 8098
 _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
-_ANTIBOT_COOLDOWN_SECONDS = 15 * 60
-_ANTIBOT_BLOCKED_UNTIL = 0.0
+_ANTIBOT_BLOCKED = False
 _ANTIBOT_GUARD_FILE = _DATA / "antibot_guard.json"
 _OZON_LOCK = asyncio.Lock()
 
 
 def _restore_antibot_guard() -> None:
-    """Keep the Ozon cooldown across Bridge restarts."""
-    global _ANTIBOT_BLOCKED_UNTIL
+    """Restore the manual circuit-breaker state across Bridge restarts."""
+    global _ANTIBOT_BLOCKED
     try:
-        if not _ANTIBOT_GUARD_FILE.exists():
-            return
-        payload = json.loads(_ANTIBOT_GUARD_FILE.read_text(encoding="utf-8"))
-        remaining = float(payload.get("blocked_until", 0)) - time.time()
-        if remaining > 0:
-            _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + remaining
-            _LOGGER.warning(
-                "Restored Ozon antibot cooldown; upstream requests remain paused for %s seconds",
-                int(remaining) + 1,
-            )
+        if _ANTIBOT_GUARD_FILE.exists():
+            payload = json.loads(_ANTIBOT_GUARD_FILE.read_text(encoding="utf-8"))
+            _ANTIBOT_BLOCKED = bool(payload.get("blocked", False))
+            if _ANTIBOT_BLOCKED:
+                _LOGGER.warning("Restored Ozon antibot lock; upstream requests stay paused until manual retry")
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        _LOGGER.warning("Could not restore Ozon antibot cooldown state")
+        _LOGGER.warning("Could not restore Ozon antibot guard state")
 
 
 def _save_antibot_guard() -> None:
-    """Persist only the cooldown deadline, never account data."""
+    """Persist only the circuit-breaker flag, never account data."""
     temporary = _ANTIBOT_GUARD_FILE.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps({"blocked_until": time.time() + _ANTIBOT_COOLDOWN_SECONDS}),
-        encoding="utf-8",
-    )
+    temporary.write_text(json.dumps({"blocked": True, "blocked_at": int(time.time())}), encoding="utf-8")
     temporary.chmod(0o600)
     temporary.replace(_ANTIBOT_GUARD_FILE)
+
+
+def _clear_antibot_guard() -> None:
+    """Clear the lock only after an explicit user action in the ingress UI."""
+    global _ANTIBOT_BLOCKED
+    _ANTIBOT_BLOCKED = False
+    _ANTIBOT_GUARD_FILE.unlink(missing_ok=True)
 
 
 _restore_antibot_guard()
 
 
 async def _run_ozon(operation):
-    """Serialize Ozon traffic and pause all upstream calls after an antibot block."""
-    global _ANTIBOT_BLOCKED_UNTIL
+    """Serialize Ozon traffic and require an explicit retry after an antibot block."""
+    global _ANTIBOT_BLOCKED
     async with _OZON_LOCK:
-        # Recheck only after acquiring the lock: concurrent callers must not
-        # all pass the cooldown check and hit Ozon at the same time.
-        remaining = _ANTIBOT_BLOCKED_UNTIL - time.monotonic()
-        if remaining > 0:
+        if _ANTIBOT_BLOCKED:
             raise RuntimeError(
-                "antibot challenge not passed; Ozon requests paused for "
-                f"{int(remaining) + 1} more seconds to avoid repeated challenge attempts"
+                "Ozon access is paused after an antibot challenge. Open Ozon Fresh manually, "
+                "then use the explicit retry button in the Bridge interface."
             )
         try:
             return await run_blocking(operation)
         except Exception as err:
             if "antibot challenge not passed" in str(err).casefold():
-                _ANTIBOT_BLOCKED_UNTIL = time.monotonic() + _ANTIBOT_COOLDOWN_SECONDS
+                _ANTIBOT_BLOCKED = True
                 try:
                     _save_antibot_guard()
                 except OSError:
-                    _LOGGER.exception("Could not persist Ozon antibot cooldown")
-                _LOGGER.error(
-                    "Ozon antibot challenge is active; pausing upstream requests for %s minutes",
-                    _ANTIBOT_COOLDOWN_SECONDS // 60,
-                )
+                    _LOGGER.exception("Could not persist Ozon antibot guard")
+                _LOGGER.error("Ozon antibot challenge is active; automatic upstream requests disabled")
             raise
 
 
@@ -181,7 +173,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f6;padding:12px;
 small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 </style></head><body>
 <h1>Ozon Fresh</h1>
-<p>Авторизация обычного покупательского аккаунта Ozon. SMS-код вводится только в этом окне Home Assistant.</p>
+<p>Список покупок Home Assistant сохраняется локально. При блокировке со стороны Ozon Bridge останавливает автоматические обращения и не меняет список.</p>
+<section><h2>Доступ к Ozon</h2>
+<p id="antibot-notice" class="danger" hidden>Ozon отклонил запрос Bridge. Автоматические запросы остановлены до вашего явного повторного запуска.</p>
+<p><a href="https://www.ozon.ru/category/supermarket-25000" target="_blank" rel="noopener noreferrer">Открыть официальный Ozon Fresh</a></p>
+<button id="retry-ozon" type="button" hidden>Проверить подключение ещё раз</button>
+</section>
 <section><h2>1. Авторизация</h2>
 <form id="login"><label>Телефон Ozon<br><input name="login" type="tel" autocomplete="tel" placeholder="+7..." required></label><br><button>Запросить код</button></form>
 <form id="otp" hidden><label>Код из SMS<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить SMS-код</button></form><form id="email-otp" hidden><label>Второй код из письма Ozon<br><input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><br><button>Подтвердить код из почты</button></form><button id="retry" hidden type="button">Код не пришёл? Запросить повторно</button>
@@ -200,7 +197,8 @@ const apiToken='__API_TOKEN__';
 const $=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const d=await r.json();if(!r.ok){const err=Error(d.error||'Ошибка запроса');err.payload=d;err.status=r.status;throw err}return d}
 function show(id,x){$(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
-async function status(){try{const d=await api('api/status');if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
+async function status(){try{const d=await api('api/status');if(d.antibot_blocked){$('antibot-notice').hidden=false;$('retry-ozon').hidden=false;$('login').hidden=true;$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;show('status','Автоматический доступ к Ozon остановлен после антибот-проверки. Для покупок откройте официальный Ozon Fresh.');return;}if(d.signed_in){$('login').hidden=true;$('otp').hidden=true;show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));}else{show('status','Не авторизован. '+(d.detail||''));}}catch(e){show('status',e.message)}}
+$('retry-ozon').onclick=async()=>{const b=$('retry-ozon');b.disabled=true;show('status','Выполняю одну проверку подключения…');try{await api('api/retry-ozon',{});$('antibot-notice').hidden=true;b.hidden=true;await status();}catch(e){show('status',e.message);await status();}finally{b.disabled=false}};
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите полученный SMS-код.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
 async function submitCode(formId,kind){const form=$(formId);const button=form.querySelector('button');const code=form.querySelector('input[name="code"]').value.trim();button.disabled=true;show('status',kind==='email'?'Проверяю код из письма…':'Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){if(x.payload&&x.payload.next_step_required){$('otp').hidden=true;$('email-otp').hidden=false;$('email-otp').querySelector('input[name="code"]').value='';show('status','SMS-код отправлен. Ozon запросил второй код — проверьте почту и введите его в отдельное поле. '+(x.payload.detail||x.message));}else{show('status',x.message)}}finally{button.disabled=false}}$('otp').onsubmit=async e=>{e.preventDefault();await submitCode('otp','sms')};$('email-otp').onsubmit=async e=>{e.preventDefault();await submitCode('email-otp','email')};
@@ -363,11 +361,27 @@ async def home(request: Request):
 
 
 async def status_route(request: Request):
+    if _ANTIBOT_BLOCKED:
+        return JSONResponse({
+            "signed_in": False,
+            "antibot_blocked": True,
+            "detail": "Automatic Ozon requests are paused until an explicit retry.",
+        })
     try:
         return JSONResponse(await _status_payload())
     except Exception as err:
         _LOGGER.warning("Ozon session status failed: %s", err)
         return JSONResponse({"signed_in": False, "detail": str(err)}, status_code=503)
+
+
+async def retry_ozon_route(request: Request):
+    """Clear the circuit breaker only after an explicit click in the ingress UI."""
+    _clear_antibot_guard()
+    try:
+        return JSONResponse(await _status_payload())
+    except Exception as err:
+        _LOGGER.warning("Explicit Ozon retry failed: %s", err)
+        return JSONResponse({"error": str(err), "antibot_blocked": _ANTIBOT_BLOCKED}, status_code=503)
 
 
 async def login_start(request: Request):
@@ -718,6 +732,7 @@ class TokenRequired:
 ingress_app = Starlette(routes=[
     Route("/", home, methods=["GET"]),
     Route("/api/status", status_route, methods=["GET"]),
+    Route("/api/retry-ozon", retry_ozon_route, methods=["POST"]),
     Route("/api/login/start", login_start, methods=["POST"]),
     Route("/api/login/code", login_code, methods=["POST"]),
     Route("/api/favorites", favorites_route, methods=["GET"]),
