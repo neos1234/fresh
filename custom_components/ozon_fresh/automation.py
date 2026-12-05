@@ -4,6 +4,7 @@ import logging
 import math
 import re
 import time
+from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
