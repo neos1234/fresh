@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.exceptions import ServiceNotFound
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
@@ -19,7 +20,6 @@ _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
 _TIMEOUT_BACKOFF = timedelta(minutes=10)
-_SERVICE_RETRY_DELAY = timedelta(seconds=60)
 
 _QUANTITY_RE = re.compile(
     r"(?<![\w])(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\w])",
@@ -98,6 +98,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     sync_in_progress = False
     sync_requested = False
     retry_task = None
+    startup_ready = False
     if not isinstance(tracked, dict):
         tracked = {}
 
@@ -108,15 +109,11 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
         _LOGGER.info("Retrying Ozon Fresh shopping-list sync after timeout backoff")
         await sync()
 
-    async def retry_after_service_unavailable():
-        nonlocal retry_task
-        await asyncio.sleep(_SERVICE_RETRY_DELAY.total_seconds())
-        retry_task = None
-        _LOGGER.info("Retrying Ozon Fresh shopping-list sync after waiting for todo.get_items")
-        await sync()
-
     async def sync(_now=None):
         nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress, sync_requested, retry_task
+        if not startup_ready:
+            _LOGGER.debug("Shopping-list sync deferred until Home Assistant startup is complete")
+            return
         # Collapse changes arriving during a running lookup into one immediate follow-up pass.
         if sync_in_progress:
             sync_requested = True
@@ -314,12 +311,10 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
         except Exception as err:
             error_text = str(err).casefold()
             if isinstance(err, ServiceNotFound) and "todo.get_items" in error_text:
-                _LOGGER.warning(
-                    "todo.get_items is not registered yet; shopping-list items are unchanged; retrying in %s seconds",
-                    int(_SERVICE_RETRY_DELAY.total_seconds()),
+                _LOGGER.error(
+                    "todo.get_items is unavailable after Home Assistant startup; automatic sync is not started. "
+                    "Check that the Home Assistant Shopping list integration is loaded."
                 )
-                if retry_task is None or retry_task.done():
-                    retry_task = hass.async_create_task(retry_after_service_unavailable())
             elif "antibot challenge not passed" in error_text:
                 antibot_blocked_until = time.monotonic() + 15 * 60
                 _LOGGER.warning(
@@ -348,18 +343,35 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 hass.async_create_task(sync())
 
     def handle_list_state_change(event):
+        if not startup_ready:
+            return
         _LOGGER.info(
             "Home Assistant shopping-list entity changed (%s); scheduling Ozon Fresh sync",
             _ENTITY_ID,
         )
         hass.add_job(sync)
 
+    def start_sync_after_homeassistant_start(event=None):
+        nonlocal startup_ready
+        startup_ready = True
+        if not hass.services.has_service("todo", "get_items"):
+            _LOGGER.error(
+                "todo.get_items is not registered after Home Assistant startup; "
+                "automatic sync is not started. Check the Home Assistant Shopping list integration."
+            )
+            return
+        # Do not block Home Assistant setup on a potentially slow Ozon search.
+        hass.async_create_task(sync())
+
     unsubscribe_state = async_track_state_change_event(
         hass, [_ENTITY_ID], handle_list_state_change
     )
-    # Do not block Home Assistant setup on a potentially slow Ozon search.
-    # Run the initial pass in the background after listeners are registered.
-    hass.async_create_task(sync())
+    if hass.is_running:
+        start_sync_after_homeassistant_start()
+    else:
+        hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STARTED, start_sync_after_homeassistant_start
+        )
 
     def unsubscribe():
         unsubscribe_state()
