@@ -37,9 +37,13 @@ class OzonFreshApi:
                         result.get("error", f"Bridge returned HTTP {response.status}")
                     )
                 return result
-        except (aiohttp.ClientError, TimeoutError) as err:
+        except TimeoutError as err:
             raise HomeAssistantError(
-                "Не удалось связаться с Ozon Fresh Bridge. Проверьте аддон, внутренний адрес и API-токен."
+                "Тайм-аут ожидания ответа Ozon Fresh Bridge."
+            ) from err
+        except aiohttp.ClientError as err:
+            raise HomeAssistantError(
+                "Не удалось связаться с Ozon Fresh Bridge. Проверьте доступность аддона и внутренний адрес."
             ) from err
 
     async def async_status(self) -> dict:
