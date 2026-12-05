@@ -1039,30 +1039,11 @@ async def match_route(request: Request):
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.6]
 
-            # Search tiles do not include ratings. Read each relevant product
-            # card through the rate-limited Ozon gate, then rank by rating first.
-            rated_relevant = []
-            for score, item in relevant:
-                sku = str(getattr(item, "sku", "")).strip()
-                rating = None
-                if sku.isdigit():
-                    try:
-                        card = await _run_ozon(lambda sku=sku: catalog.product_details(sku))
-                        rating = getattr(card, "rating", None)
-                    except AntibotPausedError:
-                        raise
-                    except Exception as err:
-                        _LOGGER.warning("Could not read Fresh product rating for SKU %s: %s", sku, err)
-                rated_relevant.append((rating, score, item))
-            rated_relevant.sort(
-                key=lambda entry: (
-                    entry[0] is not None,
-                    entry[0] if entry[0] is not None else -1,
-                    entry[1],
-                ),
-                reverse=True,
-            )
-            relevant = [(score, item) for _, score, item in rated_relevant]
+            # Keep matching lightweight: product_details for every candidate
+            # adds one rate-limited upstream request per SKU and can make the
+            # whole shopping-list request exceed Home Assistant's HTTP timeout.
+            # Search tiles are already ordered by Ozon; retain similarity order.
+            relevant.sort(key=lambda pair: pair[0], reverse=True)
 
             # A favorite can win only if its exact SKU was independently found
             # through the Fresh-only category search above.
