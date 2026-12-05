@@ -1,5 +1,6 @@
 """Automatic synchronization of todo.shopping_list with the Ozon cart."""
 
+import asyncio
 import logging
 import math
 import re
@@ -7,6 +8,7 @@ import time
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
 from .api import OzonFreshApi
@@ -93,19 +95,41 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     timeout_retry_after = 0.0
     sync_in_progress = False
     sync_requested = False
+    retry_task = None
     if not isinstance(tracked, dict):
         tracked = {}
 
+    async def retry_after_timeout():
+        nonlocal retry_task
+        await asyncio.sleep(_TIMEOUT_BACKOFF.total_seconds())
+        retry_task = None
+        _LOGGER.info("Retrying Ozon Fresh shopping-list sync after timeout backoff")
+        await sync()
+
     async def sync(_now=None):
-        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress, sync_requested
+        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress, sync_requested, retry_task
         # Collapse changes arriving during a running lookup into one immediate follow-up pass.
         if sync_in_progress:
             sync_requested = True
             _LOGGER.debug("Shopping-list change queued: previous sync is still active")
             return
-        if time.monotonic() < antibot_blocked_until or time.monotonic() < timeout_retry_after:
+        now = time.monotonic()
+        if now < antibot_blocked_until:
+            _LOGGER.warning(
+                "Shopping-list sync is paused by the Ozon antibot lock; no upstream request will be sent"
+            )
+            return
+        if now < timeout_retry_after:
+            remaining = max(1, int(timeout_retry_after - now))
+            _LOGGER.info(
+                "Shopping-list change retained; timeout backoff is active for %s more seconds",
+                remaining,
+            )
+            if retry_task is None or retry_task.done():
+                retry_task = hass.async_create_task(retry_after_timeout())
             return
         sync_in_progress = True
+        _LOGGER.info("Starting Ozon Fresh shopping-list synchronization")
         try:
             response = await hass.services.async_call(
                 "todo",
@@ -199,8 +223,8 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 for uid, item in active.items()
                 if uid not in tracked and str(item.get("summary", "")).strip()
             ]
-            _LOGGER.debug(
-                "Shopping-list sync snapshot: active=%d, tracked=%d, pending=%d",
+            _LOGGER.info(
+                "Shopping-list snapshot: active=%d, tracked=%d, new=%d",
                 len(active), len(tracked), len(pending),
             )
             if pending:
@@ -264,12 +288,20 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 _LOGGER.warning(
                     "Ozon antibot challenge detected; shopping-list sync paused for 15 minutes"
                 )
-            elif isinstance(err, TimeoutError) or "timeout" in error_text or "timed out" in error_text:
+            elif (
+                isinstance(err, TimeoutError)
+                or "timeout" in error_text
+                or "timed out" in error_text
+                or "тайм-аут" in error_text
+                or "таймаут" in error_text
+            ):
                 timeout_retry_after = time.monotonic() + _TIMEOUT_BACKOFF.total_seconds()
                 _LOGGER.warning(
-                    "Ozon Bridge matching timed out; keeping shopping-list items unchanged and retrying in %s minutes",
+                    "Ozon Bridge request timed out; shopping-list items remain unchanged; automatic retry in %s minutes",
                     int(_TIMEOUT_BACKOFF.total_seconds() // 60),
                 )
+                if retry_task is None or retry_task.done():
+                    retry_task = hass.async_create_task(retry_after_timeout())
             else:
                 _LOGGER.exception("Automatic Ozon shopping-list synchronization failed")
         finally:
@@ -279,15 +311,20 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 hass.async_create_task(sync())
 
     def handle_list_state_change(event):
-        if event.data.get("entity_id") == _ENTITY_ID:
-            _LOGGER.debug("Shopping list changed; starting an immediate Ozon Fresh sync")
-            # add_job is thread-safe when an event originates outside HA's loop.
-            hass.add_job(sync)
+        _LOGGER.info(
+            "Home Assistant shopping-list entity changed (%s); scheduling Ozon Fresh sync",
+            _ENTITY_ID,
+        )
+        hass.add_job(sync)
 
-    unsubscribe_state = hass.bus.async_listen("state_changed", handle_list_state_change)
+    unsubscribe_state = async_track_state_change_event(
+        hass, [_ENTITY_ID], handle_list_state_change
+    )
     await sync()
 
     def unsubscribe():
         unsubscribe_state()
+        if retry_task is not None:
+            retry_task.cancel()
 
     return unsubscribe
