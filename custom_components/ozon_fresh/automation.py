@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceNotFound
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
@@ -18,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 _ENTITY_ID = "todo.shopping_list"
 _STORE_VERSION = 1
 _TIMEOUT_BACKOFF = timedelta(minutes=10)
+_SERVICE_RETRY_DELAY = timedelta(seconds=60)
 
 _QUANTITY_RE = re.compile(
     r"(?<![\w])(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>кг|килограмм(?:а|ов)?|г|гр|грамм(?:а|ов)?|л|литр(?:а|ов)?|мл|шт|штук(?:а|и)?)(?![\w])",
@@ -104,6 +106,13 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
         await asyncio.sleep(_TIMEOUT_BACKOFF.total_seconds())
         retry_task = None
         _LOGGER.info("Retrying Ozon Fresh shopping-list sync after timeout backoff")
+        await sync()
+
+    async def retry_after_service_unavailable():
+        nonlocal retry_task
+        await asyncio.sleep(_SERVICE_RETRY_DELAY.total_seconds())
+        retry_task = None
+        _LOGGER.info("Retrying Ozon Fresh shopping-list sync after waiting for todo.get_items")
         await sync()
 
     async def sync(_now=None):
@@ -304,7 +313,14 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 await store.async_save({"tracked": tracked})
         except Exception as err:
             error_text = str(err).casefold()
-            if "antibot challenge not passed" in error_text:
+            if isinstance(err, ServiceNotFound) and "todo.get_items" in error_text:
+                _LOGGER.warning(
+                    "todo.get_items is not registered yet; shopping-list items are unchanged; retrying in %s seconds",
+                    int(_SERVICE_RETRY_DELAY.total_seconds()),
+                )
+                if retry_task is None or retry_task.done():
+                    retry_task = hass.async_create_task(retry_after_service_unavailable())
+            elif "antibot challenge not passed" in error_text:
                 antibot_blocked_until = time.monotonic() + 15 * 60
                 _LOGGER.warning(
                     "Ozon antibot challenge detected; shopping-list sync paused for 15 minutes"
