@@ -266,7 +266,28 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                     cart_items = cart_data.get("items", []) if isinstance(cart_data, dict) else []
                     current_quantity = _cart_quantity(cart_items, sku)
                     if current_quantity < target_quantity:
-                        await api.async_add_to_cart([{"sku": sku, "quantity": target_quantity}])
+                        add_response = await api.async_add_to_cart(
+                            [{"sku": sku, "quantity": target_quantity}]
+                        )
+                        add_results = add_response.get("items", []) if isinstance(add_response, dict) else []
+                        add_result = next(
+                            (
+                                item for item in add_results
+                                if isinstance(item, dict) and str(item.get("sku", "")) == sku
+                            ),
+                            None,
+                        )
+                        if not isinstance(add_result, dict) or add_result.get("ok") is not True:
+                            detail = (
+                                add_result.get("detail", "Bridge не подтвердил наличие товара в корзине")
+                                if isinstance(add_result, dict)
+                                else "Bridge не вернул результат проверки корзины"
+                            )
+                            _LOGGER.warning(
+                                "Ozon Fresh did not confirm cart addition for %s (SKU %s): %s; item remains pending",
+                                summary, sku, detail,
+                            )
+                            continue
                     tracked[uid] = {
                         "summary": summary,
                         "sku": sku,
