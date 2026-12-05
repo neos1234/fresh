@@ -984,16 +984,15 @@ async def _search_fresh_category(query: str):
         if wait_seconds > 0:
             await asyncio.sleep(wait_seconds)
         try:
-            # Match the actual Fresh storefront URL shape exactly:
-            # /category/supermarket-25000/?miniapp=supermarket&text=<query>
-            # The query is URL-encoded so Cyrillic and reserved characters stay
-            # inside the text parameter. Keep the existing rating sort and cap.
+            # Search the first 20 Fresh cards in Ozon's default order.
+            # Rating is read from each relevant product card below, not requested
+            # as a search sort parameter (search tiles do not contain ratings).
             search_url = (
                 "/category/supermarket-25000/?miniapp=supermarket"
-                f"&text={quote(query, safe='')}&sorting=rating"
+                f"&text={quote(query, safe='')}"
             )
             result = await _run_ozon(
-                lambda: catalog._paginate_tiles(search_url, 25)
+                lambda: catalog._paginate_tiles(search_url, 20)
             )
         except AntibotPausedError:
             raise
@@ -1024,7 +1023,7 @@ async def match_route(request: Request):
 
         output = []
         for name in clean_names:
-            # One request per item, capped at 25 results, strictly within Fresh.
+            # One Fresh search per item, limited to its first 20 cards.
             found_by_sku = {}
             found = await _search_fresh_category(name)
             for item in found:
@@ -1039,7 +1038,31 @@ async def match_route(request: Request):
                 and _is_primary_grocery_match(name, item.title)
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.6]
-            relevant.sort(key=lambda pair: pair[0], reverse=True)
+
+            # Search tiles do not include ratings. Read each relevant product
+            # card through the rate-limited Ozon gate, then rank by rating first.
+            rated_relevant = []
+            for score, item in relevant:
+                sku = str(getattr(item, "sku", "")).strip()
+                rating = None
+                if sku.isdigit():
+                    try:
+                        card = await _run_ozon(lambda sku=sku: catalog.product_details(sku))
+                        rating = getattr(card, "rating", None)
+                    except AntibotPausedError:
+                        raise
+                    except Exception as err:
+                        _LOGGER.warning("Could not read Fresh product rating for SKU %s: %s", sku, err)
+                rated_relevant.append((rating, score, item))
+            rated_relevant.sort(
+                key=lambda entry: (
+                    entry[0] is not None,
+                    entry[0] if entry[0] is not None else -1,
+                    entry[1],
+                ),
+                reverse=True,
+            )
+            relevant = [(score, item) for _, score, item in rated_relevant]
 
             # A favorite can win only if its exact SKU was independently found
             # through the Fresh-only category search above.
@@ -1065,7 +1088,7 @@ async def match_route(request: Request):
                     (score, item) for score, item in relevant
                     if str(getattr(item, "sku", "")).strip() != favorite_sku
                 ]
-            candidates.extend(item for _, item in relevant[:25 - len(candidates)])
+            candidates.extend(item for _, item in relevant[:20 - len(candidates)])
             output.append({
                 "query": name,
                 "source": source,
