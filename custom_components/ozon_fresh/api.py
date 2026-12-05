@@ -55,7 +55,7 @@ class OzonFreshApi:
         return await self._request("/api/favorites")
 
     async def async_preview_items(self, items: list[str]) -> dict:
-        """Match shopping-list names against favorites, then rated catalog results."""
+        """Match shopping-list names against favorites and Fresh catalog results."""
         return await self._request("/api/match", payload={"items": items})
 
     async def async_product_details(self, sku: str) -> dict:
