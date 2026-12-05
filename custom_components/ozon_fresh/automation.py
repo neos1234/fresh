@@ -199,7 +199,12 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 for uid, item in active.items()
                 if uid not in tracked and str(item.get("summary", "")).strip()
             ]
+            _LOGGER.debug(
+                "Shopping-list sync snapshot: active=%d, tracked=%d, pending=%d",
+                len(active), len(tracked), len(pending),
+            )
             if pending:
+                _LOGGER.info("Matching %d new shopping-list item(s): %s", len(pending), [summary for _, summary in pending])
                 parsed = {uid: _parse_request(summary) for uid, summary in pending}
                 matches = await api.async_preview_items([data[0] for data in parsed.values()])
                 by_query = {
@@ -215,6 +220,10 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                         None,
                     )
                     if not candidate:
+                        _LOGGER.warning(
+                            "No Fresh product candidate found for shopping-list item %r (parsed query %r); item remains in the list",
+                            summary, product_name,
+                        )
                         continue
                     sku = str(candidate["sku"])
                     target_quantity = int(amount) if unit == "шт" else None
