@@ -82,7 +82,7 @@ def _cart_quantity(items, sku):
 
 
 async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
-    """Poll the shopping list, add matched SKUs once, and clear received items."""
+    """Sync the shopping list in the background, add matched SKUs once, and clear received items."""
     api = OzonFreshApi(
         hass,
         entry.data.get(CONF_BRIDGE_URL, ""),
@@ -320,7 +320,9 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     unsubscribe_state = async_track_state_change_event(
         hass, [_ENTITY_ID], handle_list_state_change
     )
-    await sync()
+    # Do not block Home Assistant setup on a potentially slow Ozon search.
+    # Run the initial pass in the background after listeners are registered.
+    hass.async_create_task(sync())
 
     def unsubscribe():
         unsubscribe_state()
