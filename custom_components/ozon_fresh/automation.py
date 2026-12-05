@@ -272,7 +272,8 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     def handle_list_state_change(event):
         if event.data.get("entity_id") == _ENTITY_ID:
             _LOGGER.debug("Shopping list changed; starting an immediate Ozon Fresh sync")
-            hass.async_create_task(sync())
+            # add_job is thread-safe when an event originates outside HA's loop.
+            hass.add_job(sync)
 
     unsubscribe_state = hass.bus.async_listen("state_changed", handle_list_state_change)
     await sync()
