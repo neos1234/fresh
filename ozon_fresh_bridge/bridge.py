@@ -438,7 +438,7 @@ def _is_primary_grocery_match(query: str, title: str | None) -> bool:
 
 
 def _similarity(query: str, title: str | None) -> float:
-    """Score product-name relevance using morphology and phrase-level grocery synonyms."""
+    """Score product-name relevance using direct normalized token matches only."""
     query_tokens = _phrase_tokens(query)
     title_tokens = _phrase_tokens(title or "")
     if not query_tokens or not title_tokens:
