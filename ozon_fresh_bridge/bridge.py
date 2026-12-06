@@ -413,59 +413,6 @@ def _token_stem(token: str) -> str:
     return token
 
 
-def _load_product_synonyms():
-    """Load the small, curated grocery synonym lexicon shipped with the add-on."""
-    path = Path(__file__).with_name("product_synonyms.json")
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        groups = payload.get("groups", [])
-        return [
-            [str(alias).strip() for alias in group if str(alias).strip()]
-            for group in groups if isinstance(group, list)
-        ]
-    except (OSError, ValueError, TypeError):
-        _LOGGER.exception("Could not load grocery synonym lexicon")
-        return []
-
-
-_PRODUCT_SYNONYMS = _load_product_synonyms()
-
-
-def _phrase_tokens(value: str) -> frozenset[str]:
-    return frozenset(_token_stem(token) for token in _content_tokens(value))
-
-
-def _synonym_pairs():
-    """Precompute tokenized alias groups for reliable phrase-level matching."""
-    return [
-        [tokens for alias in group if (tokens := _phrase_tokens(alias))]
-        for group in _PRODUCT_SYNONYMS
-    ]
-
-
-_SYNONYM_TOKEN_GROUPS = _synonym_pairs()
-
-
-def _query_variants(query: str, limit: int = 4) -> list[str]:
-    """Return original query plus a few exact grocery synonyms for Fresh search."""
-    query_tokens = _phrase_tokens(query)
-    variants = [query]
-    for group in _PRODUCT_SYNONYMS:
-        tokenized = [_phrase_tokens(alias) for alias in group]
-        matched = [index for index, tokens in enumerate(tokenized) if tokens and tokens.issubset(query_tokens)]
-        if not matched:
-            continue
-        for index in matched:
-            for other_index, alias in enumerate(group):
-                if other_index == index:
-                    continue
-                if _phrase_tokens(alias) and alias.casefold() not in {v.casefold() for v in variants}:
-                    variants.append(alias)
-                    if len(variants) >= limit:
-                        return variants
-    return variants
-
-
 def _is_primary_grocery_match(query: str, title: str | None) -> bool:
     """Reject single-word matches where the requested grocery is only a late ingredient.
 
@@ -478,10 +425,6 @@ def _is_primary_grocery_match(query: str, title: str | None) -> bool:
     if len(query_tokens) != 1:
         return True
     equivalents = set(query_tokens)
-    for group in _SYNONYM_TOKEN_GROUPS:
-        if any(alias.issubset(query_tokens) for alias in group):
-            for alias in group:
-                equivalents.update(alias)
     title_tokens = [
         _token_stem(token)
         for token in _normalise(title or "").split()
@@ -501,13 +444,7 @@ def _similarity(query: str, title: str | None) -> float:
     if not query_tokens or not title_tokens:
         return 0.0
     direct_hits = len(query_tokens.intersection(title_tokens))
-    synonym_hits = 0
-    for group in _SYNONYM_TOKEN_GROUPS:
-        query_aliases = [alias for alias in group if alias.issubset(query_tokens)]
-        title_aliases = [alias for alias in group if alias.issubset(title_tokens)]
-        if query_aliases and title_aliases:
-            synonym_hits = max(synonym_hits, max(len(alias) for alias in query_aliases))
-    return min(1.0, (direct_hits + synonym_hits) / len(query_tokens))
+    return direct_hits / len(query_tokens)
 
 
 async def _status_payload():
