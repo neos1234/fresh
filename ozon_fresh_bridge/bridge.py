@@ -413,6 +413,11 @@ def _token_stem(token: str) -> str:
     return token
 
 
+def _phrase_tokens(value: str) -> set[str]:
+    """Return directly matched product tokens with Russian inflection normalization only."""
+    return {_token_stem(token) for token in _content_tokens(value)}
+
+
 def _is_primary_grocery_match(query: str, title: str | None) -> bool:
     """Reject single-word matches where the requested grocery is only a late ingredient.
 
