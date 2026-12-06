@@ -99,6 +99,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     sync_requested = False
     retry_task = None
     startup_ready = False
+    list_revision = 0
     if not isinstance(tracked, dict):
         tracked = {}
 
@@ -236,12 +237,75 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
             if pending:
                 _LOGGER.info("Matching %d new shopping-list item(s): %s", len(pending), [summary for _, summary in pending])
                 parsed = {uid: _parse_request(summary) for uid, summary in pending}
+                matching_revision = list_revision
                 matches = await api.async_preview_items([data[0] for data in parsed.values()])
+
+                # Discard results if the list changed while Ozon was searching.
+                if list_revision != matching_revision:
+                    _LOGGER.info(
+                        "Shopping list changed during Ozon matching; discarding stale search results"
+                    )
+                    sync_requested = True
+                    pending = []
+
+                # Refresh the list after the potentially long Ozon search.
+                if pending:
+                    latest_response = await hass.services.async_call(
+                        "todo", "get_items",
+                        {"entity_id": _ENTITY_ID, "status": "needs_action"},
+                        blocking=True, return_response=True,
+                    )
+                    latest_raw = (
+                        latest_response.get(_ENTITY_ID, {}).get("items", [])
+                        if isinstance(latest_response, dict) else []
+                    )
+                    latest_active = {
+                        str(item.get("uid")): str(item.get("summary", "")).strip()
+                        for item in latest_raw
+                        if item.get("uid") and item.get("summary")
+                        and item.get("status", "needs_action") == "needs_action"
+                    }
+                    stale_pending = [
+                        summary for uid, summary in pending
+                        if latest_active.get(uid) != summary
+                    ]
+                    if stale_pending:
+                        _LOGGER.info(
+                            "Skipping shopping-list rows removed or renamed during matching: %s",
+                            stale_pending,
+                        )
+                        pending = [
+                            (uid, summary) for uid, summary in pending
+                            if latest_active.get(uid) == summary
+                        ]
                 by_query = {
                     str(match.get("query", "")).casefold(): match
                     for match in matches.get("matches", [])
                 }
                 for uid, summary in pending:
+                    # Confirm the exact todo row still exists before processing its match.
+                    current_response = await hass.services.async_call(
+                        "todo", "get_items",
+                        {"entity_id": _ENTITY_ID, "status": "needs_action"},
+                        blocking=True, return_response=True,
+                    )
+                    current_raw = (
+                        current_response.get(_ENTITY_ID, {}).get("items", [])
+                        if isinstance(current_response, dict) else []
+                    )
+                    row_is_current = any(
+                        str(item.get("uid", "")) == uid
+                        and str(item.get("summary", "")).strip() == summary
+                        and item.get("status", "needs_action") == "needs_action"
+                        for item in current_raw
+                    )
+                    if not row_is_current:
+                        _LOGGER.info(
+                            "Skipping stale Ozon match because shopping-list row was removed or renamed: %s",
+                            summary,
+                        )
+                        continue
+
                     product_name, amount, unit = parsed[uid]
                     match = by_query.get(product_name.casefold(), {})
                     candidates = match.get("candidates", [])
@@ -272,6 +336,28 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                     cart_items = cart_data.get("items", []) if isinstance(cart_data, dict) else []
                     current_quantity = _cart_quantity(cart_items, sku)
                     if current_quantity < target_quantity:
+                        # Recheck after Ozon reads, immediately before mutating the cart.
+                        final_response = await hass.services.async_call(
+                            "todo", "get_items",
+                            {"entity_id": _ENTITY_ID, "status": "needs_action"},
+                            blocking=True, return_response=True,
+                        )
+                        final_raw = (
+                            final_response.get(_ENTITY_ID, {}).get("items", [])
+                            if isinstance(final_response, dict) else []
+                        )
+                        still_current = any(
+                            str(item.get("uid", "")) == uid
+                            and str(item.get("summary", "")).strip() == summary
+                            and item.get("status", "needs_action") == "needs_action"
+                            for item in final_raw
+                        )
+                        if not still_current:
+                            _LOGGER.info(
+                                "Not adding stale Ozon match; shopping-list row is no longer active: %s",
+                                summary,
+                            )
+                            continue
                         add_response = await api.async_add_to_cart(
                             [{"sku": sku, "quantity": target_quantity}]
                         )
@@ -343,8 +429,10 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                 hass.async_create_task(sync())
 
     def handle_list_state_change(event):
+        nonlocal list_revision
         if not startup_ready:
             return
+        list_revision += 1
         _LOGGER.info(
             "Home Assistant shopping-list entity changed (%s); scheduling Ozon Fresh sync",
             _ENTITY_ID,
