@@ -34,7 +34,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && uv sync --frozen --no-dev
 
 COPY bridge.py /app/bridge.py
-COPY product_synonyms.json /app/product_synonyms.json
 COPY run.sh /app/run.sh
 RUN chmod +x /app/run.sh
 
