@@ -1105,6 +1105,15 @@ async def match_route(request: Request):
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
+async def recovery_status_route(request: Request):
+    """Expose the local circuit-breaker state without contacting Ozon."""
+    return JSONResponse({
+        "antibot_blocked": _ANTIBOT_BLOCKED,
+        "state": _OZON_STATE.get("state", "unknown"),
+        "checked_at": _OZON_STATE.get("checked_at", 0),
+    })
+
+
 async def health(request: Request):
     return PlainTextResponse("ok")
 
@@ -1167,6 +1176,7 @@ ingress_app = Starlette(routes=[
 
 internal_app = Starlette(routes=[
     Route("/api/status", status_route, methods=["GET"]),
+    Route("/api/recovery-status", recovery_status_route, methods=["GET"]),
     Route("/api/favorites", favorites_route, methods=["GET"]),
     Route("/api/search", search_route, methods=["POST"]),
     Route("/api/match", match_route, methods=["POST"]),
@@ -1179,10 +1189,52 @@ internal_app = Starlette(routes=[
 ])
 
 
+_ANTIBOT_RECOVERY_INTERVAL_SECONDS = 15 * 60
+
+
+async def _automatic_antibot_recovery():
+    """Probe the existing browser session occasionally; never solve or bypass a challenge."""
+    while True:
+        await asyncio.sleep(_ANTIBOT_RECOVERY_INTERVAL_SECONDS)
+        if not _ANTIBOT_BLOCKED:
+            continue
+        try:
+            result = await _run_ozon(
+                session.session_status,
+                allow_when_blocked=True,
+            )
+            if bool(getattr(result, "signed_in", False)):
+                _clear_antibot_guard()
+                _OZON_STATE.update({
+                    "state": "authenticated",
+                    "checked_at": time.time(),
+                    "diagnostics": {},
+                })
+                _save_ozon_state()
+                _LOGGER.warning(
+                    "Ozon session recovered automatically; Bridge antibot lock cleared"
+                )
+            else:
+                _OZON_STATE.update({
+                    "state": "antibot",
+                    "checked_at": time.time(),
+                })
+                _save_ozon_state()
+                _LOGGER.info(
+                    "Automatic Ozon recovery probe: session is not authenticated yet; sync remains paused"
+                )
+        except Exception as err:
+            _LOGGER.info(
+                "Automatic Ozon recovery probe did not confirm recovery; sync remains paused (%s)",
+                type(err).__name__,
+            )
+
+
 async def _serve():
     ingress_config = uvicorn.Config(IngressOnly(ingress_app), host="0.0.0.0", port=_INGRESS_PORT, log_level="info")
     internal_config = uvicorn.Config(TokenRequired(internal_app), host="0.0.0.0", port=_INTERNAL_PORT, log_level="warning")
     await asyncio.gather(
+        _automatic_antibot_recovery(),
         uvicorn.Server(ingress_config).serve(),
         uvicorn.Server(internal_config).serve(),
     )
