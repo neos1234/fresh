@@ -1203,7 +1203,12 @@ async def _automatic_antibot_recovery():
                 session.session_status,
                 allow_when_blocked=True,
             )
-            if bool(getattr(result, "signed_in", False)):
+            signed_in = (
+                bool(result.get("signed_in", False))
+                if isinstance(result, dict)
+                else bool(getattr(result, "signed_in", False))
+            )
+            if signed_in:
                 _clear_antibot_guard()
                 _OZON_STATE.update({
                     "state": "authenticated",
