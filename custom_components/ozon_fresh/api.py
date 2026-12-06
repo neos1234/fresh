@@ -50,6 +50,10 @@ class OzonFreshApi:
         """Read the Ozon account session status."""
         return await self._request("/api/status")
 
+    async def async_recovery_status(self) -> dict:
+        """Read the Bridge circuit-breaker state without making an Ozon request."""
+        return await self._request("/api/recovery-status")
+
     async def async_favorites(self) -> dict:
         """Read the account favorites."""
         return await self._request("/api/favorites")
