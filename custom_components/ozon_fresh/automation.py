@@ -10,7 +10,7 @@ from datetime import timedelta
 from homeassistant.core import HomeAssistant
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.exceptions import ServiceNotFound
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .api import OzonFreshApi
@@ -93,7 +93,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     store = Store(hass, _STORE_VERSION, f"ozon_fresh.shopping_list.{entry.entry_id}")
     saved = await store.async_load() or {}
     tracked = saved.get("tracked", {})
-    antibot_blocked_until = 0.0
+    bridge_was_blocked = False
     timeout_retry_after = 0.0
     sync_in_progress = False
     sync_requested = False
@@ -110,8 +110,31 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
         _LOGGER.info("Retrying Ozon Fresh shopping-list sync after timeout backoff")
         await sync()
 
+    async def check_bridge_recovery(_now=None):
+        """Watch the local Bridge lock and resume once its own probe clears it."""
+        nonlocal bridge_was_blocked, timeout_retry_after, retry_task
+        try:
+            status = await api.async_recovery_status()
+        except Exception as err:
+            _LOGGER.debug("Could not read Ozon Bridge recovery state: %s", err)
+            return
+
+        is_blocked = bool(status.get("antibot_blocked", False))
+        if bridge_was_blocked and not is_blocked:
+            bridge_was_blocked = False
+            timeout_retry_after = 0.0
+            if retry_task is not None and not retry_task.done():
+                retry_task.cancel()
+            retry_task = None
+            _LOGGER.warning(
+                "Ozon Bridge reports that the session recovered; automatically resuming shopping-list synchronization"
+            )
+            hass.async_create_task(sync())
+        else:
+            bridge_was_blocked = is_blocked
+
     async def sync(_now=None):
-        nonlocal tracked, antibot_blocked_until, timeout_retry_after, sync_in_progress, sync_requested, retry_task
+        nonlocal tracked, bridge_was_blocked, timeout_retry_after, sync_in_progress, sync_requested, retry_task
         if not startup_ready:
             _LOGGER.debug("Shopping-list sync deferred until Home Assistant startup is complete")
             return
@@ -121,11 +144,6 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
             _LOGGER.debug("Shopping-list change queued: previous sync is still active")
             return
         now = time.monotonic()
-        if now < antibot_blocked_until:
-            _LOGGER.warning(
-                "Shopping-list sync is paused by the Ozon antibot lock; no upstream request will be sent"
-            )
-            return
         if now < timeout_retry_after:
             remaining = max(1, int(timeout_retry_after - now))
             _LOGGER.info(
@@ -401,10 +419,10 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
                     "todo.get_items is unavailable after Home Assistant startup; automatic sync is not started. "
                     "Check that the Home Assistant Shopping list integration is loaded."
                 )
-            elif "antibot challenge not passed" in error_text:
-                antibot_blocked_until = time.monotonic() + 15 * 60
+            elif "antibot" in error_text or "abt-challenge" in error_text:
+                bridge_was_blocked = True
                 _LOGGER.warning(
-                    "Ozon antibot challenge detected; shopping-list sync paused for 15 minutes"
+                    "Ozon antibot lock is active in Bridge; waiting for its automatic recovery check"
                 )
             elif (
                 isinstance(err, TimeoutError)
@@ -454,6 +472,9 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
     unsubscribe_state = async_track_state_change_event(
         hass, [_ENTITY_ID], handle_list_state_change
     )
+    unsubscribe_recovery = async_track_time_interval(
+        hass, check_bridge_recovery, timedelta(minutes=1)
+    )
     if hass.is_running:
         start_sync_after_homeassistant_start()
     else:
@@ -463,6 +484,7 @@ async def async_start_shopping_list_sync(hass: HomeAssistant, entry):
 
     def unsubscribe():
         unsubscribe_state()
+        unsubscribe_recovery()
         if retry_task is not None:
             retry_task.cancel()
 
