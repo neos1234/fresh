@@ -29,12 +29,21 @@ _INTERNAL_PORT = 8098
 _INTERNAL_URL = "http://d367b204-ozon-fresh-bridge:8098"
 
 _ANTIBOT_BLOCKED = False
+_MANUAL_REVIEW = False
 _ANTIBOT_GUARD_FILE = _DATA / "antibot_guard.json"
 _OZON_LOCK = asyncio.Lock()
 _OZON_STATE_FILE = _DATA / "ozon_state.json"
 _OZON_STATE = {"state": "unknown", "checked_at": 0, "diagnostics": {}}
 
 def _save_ozon_state():
+    """A diagnostic write failure must not turn a successful cart update into an error."""
+    try:
+        _write_ozon_state()
+    except (OSError, TypeError, ValueError):
+        _LOGGER.warning("Could not save local Ozon state")
+
+
+def _write_ozon_state():
     _DATA.mkdir(parents=True, exist_ok=True)
     temporary = _OZON_STATE_FILE.with_suffix(".tmp")
     temporary.write_text(json.dumps(_OZON_STATE, ensure_ascii=False), encoding="utf-8")
@@ -81,7 +90,7 @@ def _save_antibot_guard() -> None:
 
 
 def _clear_antibot_guard() -> None:
-    """Clear the lock only after an explicit user action in the ingress UI."""
+    """Clear the local pause only after successful session verification."""
     global _ANTIBOT_BLOCKED
     _ANTIBOT_BLOCKED = False
     _ANTIBOT_GUARD_FILE.unlink(missing_ok=True)
@@ -111,6 +120,13 @@ def _read_favorites_cache():
 
 
 _read_favorites_cache()
+
+
+def _reset_favorites_cache():
+    """Do not carry favorites across account changes."""
+    global _FAVORITES_CACHE
+    _FAVORITES_CACHE = {"updated_at": 0.0, "items": []}
+    _FAVORITES_CACHE_FILE.unlink(missing_ok=True)
 
 
 async def _get_favorites_cached():
@@ -144,6 +160,8 @@ async def _get_favorites_cached():
             _LOGGER.info("Favorites refresh skipped: local circuit breaker is open; using cached snapshot (%s items)", len(cached_items))
             return cached_items
         except Exception:
+            if _ANTIBOT_BLOCKED or _OZON_STATE.get("login_required"):
+                raise
             if _FAVORITES_CACHE["updated_at"] > 0:
                 _LOGGER.warning("Favorites refresh failed; using last local snapshot (%s items)", len(cached_items))
                 return cached_items
@@ -162,6 +180,22 @@ _FRESH_SEARCH_LOCK = asyncio.Lock()
 _LAST_FRESH_SEARCH_AT = 0.0
 
 
+def _login_pending():
+    return bool(_LOGIN_PENDING and time.monotonic() - _LOGIN_PENDING_AT < _LOGIN_PENDING_TTL_SECONDS)
+
+
+def _signed_in(result):
+    return result.get("signed_in") if isinstance(result, dict) else getattr(result, "signed_in", None)
+
+
+def _confirm_session():
+    global _MANUAL_REVIEW
+    _MANUAL_REVIEW = False
+    _clear_antibot_guard()
+    _OZON_STATE.update(state="authenticated", login_required=False, checked_at=time.time(), diagnostics={})
+    _save_ozon_state()
+
+
 async def _run_ozon(operation, *, allow_when_blocked=False):
     """Serialize and rate-limit Ozon traffic; allow only explicit user login actions through a local pause."""
     global _ANTIBOT_BLOCKED, _LAST_OZON_REQUEST_AT
@@ -171,6 +205,8 @@ async def _run_ozon(operation, *, allow_when_blocked=False):
                 "Local antibot circuit breaker is open; request was NOT sent to Ozon. "
                 "Use the explicit retry button in the Bridge interface."
             )
+        if not allow_when_blocked and (_OZON_STATE.get("login_required") or _login_pending()):
+            raise RuntimeError("[session_expired] Войдите в Ozon через Bridge.")
         elapsed = time.monotonic() - _LAST_OZON_REQUEST_AT
         wait_seconds = _OZON_MIN_INTERVAL_SECONDS - elapsed
         if wait_seconds > 0:
@@ -178,7 +214,15 @@ async def _run_ozon(operation, *, allow_when_blocked=False):
         _LAST_OZON_REQUEST_AT = time.monotonic()
         try:
             result = await run_blocking(operation)
-            _OZON_STATE.update({"state": "authenticated" if getattr(result, "signed_in", False) else "available", "checked_at": time.time(), "diagnostics": {}})
+            signed_in = _signed_in(result)
+            state = "available"
+            if signed_in is True or (signed_in is None and _OZON_STATE.get("state") == "authenticated"):
+                state = "authenticated"
+            elif signed_in is False:
+                backup = result.get("backup_available") if isinstance(result, dict) else getattr(result, "backup_available", False)
+                if not backup:
+                    state = "auth_expired"
+            _OZON_STATE.update(state=state, checked_at=time.time(), diagnostics={})
             _save_ozon_state()
             return result
         except Exception as err:
@@ -193,8 +237,11 @@ async def _run_ozon(operation, *, allow_when_blocked=False):
                 except OSError:
                     _LOGGER.exception("Could not persist Ozon antibot guard")
                 _LOGGER.error("Ozon antibot challenge confirmed by browser session; automatic upstream requests disabled")
-            elif "sessionexpired" in name.casefold() or "signed out" in lowered or "anonymous" in lowered:
+            elif "sessionexpired" in name.casefold() or any(
+                token in lowered for token in ("[session_expired]", "signed out", "anonymous")
+            ):
                 state = "auth_expired"
+                _OZON_STATE["login_required"] = True
             elif any(token in (name + " " + lowered).casefold() for token in ("timeout", "connectionerror", "connecterror", "network")):
                 state = "network_error"
             else:
@@ -203,15 +250,19 @@ async def _run_ozon(operation, *, allow_when_blocked=False):
             try:
                 browser_session = await run_blocking(get_session)
                 browser_data = getattr(browser_session, "_last_challenge", None) or {}
-                diagnostics.update({key: browser_data.get(key) for key in ("http_status", "url", "title", "body_excerpt")})
+                if isinstance(browser_data, dict):
+                    diagnostics.update({
+                        key: browser_data.get(key)
+                        for key in ("http_status", "url", "title", "body_excerpt")
+                        if isinstance(browser_data.get(key), (int, str))
+                    })
             except Exception:
                 pass
             _OZON_STATE.update({"state": state, "checked_at": time.time(), "diagnostics": diagnostics})
-            try:
-                _save_ozon_state()
-            except OSError:
-                _LOGGER.exception("Could not persist Ozon diagnostics")
-            _LOGGER.warning("Ozon operation classified as %s: %s", state, diagnostics)
+            _save_ozon_state()
+            _LOGGER.warning("Ozon operation failed (%s, %s)", state, name)
+            if state == "auth_expired":
+                raise RuntimeError("[session_expired] Войдите в Ozon через Bridge.") from err
             raise
 
 
@@ -308,7 +359,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <h1>Ozon Fresh</h1>
 <p>Список покупок Home Assistant сохраняется локально. При блокировке со стороны Ozon Bridge останавливает автоматические обращения и не меняет список.</p>
 <section><h2>Доступ к Ozon</h2>
-<p id="antibot-notice" class="danger" hidden>Ozon отклонил запрос Bridge. Автоматические запросы остановлены до вашего явного повторного запуска.</p>
+<p id="antibot-notice" class="danger" hidden>Ozon отклонил запрос Bridge. Синхронизация приостановлена до подтверждения сессии.</p>
 <p><a href="https://www.ozon.ru/category/supermarket-25000" target="_blank" rel="noopener noreferrer">Открыть официальный Ozon Fresh</a></p>
 <button id="retry-ozon" type="button" hidden>Проверить подключение ещё раз</button><div id="challenge-panel" hidden><p>Ниже — окно Chromium самого Bridge. Нажимайте по изображению, чтобы вручную пройти проверку Ozon в этой же сессии.</p><img id="challenge-screen" alt="Окно Chromium Bridge" style="width:100%;max-width:683px;border:1px solid #888;cursor:crosshair"><p><input id="challenge-text" placeholder="Текст для активного поля"><button id="challenge-send" type="button">Ввести текст</button></p><button id="challenge-verify" type="button">Проверить результат</button><pre id="challenge-info"></pre></div>
 <p>Чтобы отвязать аккаунт Ozon от этого дополнения, можно удалить сохранённый профиль авторизации. После этого потребуется войти заново.</p>
@@ -326,7 +377,7 @@ small{color:#555}.danger{color:#9b1c1c}code{overflow-wrap:anywhere}
 <p>API-токен (секретный, не отправляйте его в чаты и не публикуйте):</p><pre>__API_TOKEN__</pre>
 <button id="copy">Скопировать токен</button>
 </section>
-<p class="danger"><b>Безопасность:</b> профиль браузера даёт доступ к аккаунту Ozon. Не делитесь им. Добавление в корзину доступно только отдельным действием Home Assistant после проверки товара. Оформление заказа отключено.</p>
+<p class="danger"><b>Безопасность:</b> профиль браузера даёт доступ к аккаунту Ozon. Не делитесь им. Интеграция автоматически добавляет товары из todo.shopping_list в корзину и убирает отмеченные позиции. Оформление заказа отключено.</p>
 <script>
 const apiToken='__API_TOKEN__';
 const $=id=>document.getElementById(id);
@@ -342,7 +393,7 @@ $('challenge-send').onclick=async()=>{try{await api('api/challenge/type',{text:$
 $('challenge-verify').onclick=async()=>{try{const d=await api('api/challenge/verify',{});if(challengeTimer)clearInterval(challengeTimer);$('challenge-panel').hidden=true;$('antibot-notice').hidden=true;$('retry-ozon').hidden=true;show('status','Сессия подтверждена. Аккаунт: '+d.user_id);await status()}catch(e){show('challenge-info',e.message);await refreshChallenge()}};
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const button=form.querySelector('button');button.disabled=true;show('status','Отправляю один запрос в Ozon…');try{const d=await api('api/login/start',{login:form.login.value});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Код уже запрашивался. Повторно SMS не отправляли — введите ранее полученный код.':'Ozon перешёл к подтверждению ('+d.channel+'). Введите полученный SMS-код.');}catch(x){$('otp').hidden=true;show('status',x.message);}finally{button.disabled=false}};
 $('retry').onclick=async()=>{const button=$('retry');button.disabled=true;show('status','Проверяю, можно ли запросить новый код…');try{const d=await api('api/login/start',{login:$('login').elements.login.value,retry:true});$('otp').hidden=false;$('retry').hidden=false;show('status',d.already_pending?'Предыдущий запрос ещё активен.':'Повторный запрос кода отправлен Ozon.');}catch(x){show('status',x.message)}finally{button.disabled=false}};
-async function submitCode(formId,kind){const form=$(formId);const button=form.querySelector('button');const code=form.querySelector('input[name="code"]').value.trim();button.disabled=true;show('status',kind==='email'?'Проверяю код из письма…':'Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').hidden=true;}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){if(x.payload&&x.payload.next_step_required){$('otp').hidden=true;$('email-otp').hidden=false;$('email-otp').querySelector('input[name="code"]').value='';show('status','SMS-код отправлен. Ozon запросил второй код — проверьте почту и введите его в отдельное поле. '+(x.payload.detail||x.message));}else{show('status',x.message)}}finally{button.disabled=false}}$('otp').onsubmit=async e=>{e.preventDefault();await submitCode('otp','sms')};$('email-otp').onsubmit=async e=>{e.preventDefault();await submitCode('email-otp','email')};
+async function submitCode(formId,kind){const form=$(formId);const button=form.querySelector('button');const code=form.querySelector('input[name="code"]').value.trim();button.disabled=true;show('status',kind==='email'?'Проверяю код из письма…':'Проверяю SMS-код…');try{const d=await api('api/login/code',{code});if(d.signed_in){show('status','Вход выполнен. Аккаунт: '+(d.user_id||'подтверждён'));$('otp').hidden=true;$('email-otp').hidden=true;$('retry').hidden=true;$('login').hidden=true;$('antibot-notice').hidden=true;$('retry-ozon').hidden=true;$('challenge-panel').hidden=true;if(challengeTimer)clearInterval(challengeTimer);}else{show('status','Ozon пока не подтвердил вход: '+(d.detail||'проверьте код'));}}catch(x){if(x.payload&&x.payload.next_step_required){$('otp').hidden=true;$('email-otp').hidden=false;$('email-otp').querySelector('input[name="code"]').value='';show('status','SMS-код отправлен. Ozon запросил второй код — проверьте почту и введите его в отдельное поле. '+(x.payload.detail||x.message));}else{show('status',x.message)}}finally{button.disabled=false}}$('otp').onsubmit=async e=>{e.preventDefault();await submitCode('otp','sms')};$('email-otp').onsubmit=async e=>{e.preventDefault();await submitCode('email-otp','email')};
 $('fav').onclick=async()=>{try{show('favorites',await api('api/favorites'))}catch(e){show('favorites',e.message)}};
 $('search').onsubmit=async e=>{e.preventDefault();try{show('results',await api('api/search',{query:e.target.q.value}))}catch(x){show('results',x.message)}};
 $('copy').onclick=async()=>{await navigator.clipboard.writeText(apiToken);$('copy').textContent='Токен скопирован'};
@@ -472,6 +523,10 @@ async def home(request: Request):
 
 
 async def status_route(request: Request):
+    if _login_pending():
+        return JSONResponse({"signed_in": False, "state": "login_pending", "detail": "Ожидается код входа."})
+    if _OZON_STATE.get("login_required") and not _ANTIBOT_BLOCKED:
+        return JSONResponse({"signed_in": False, "state": "auth_expired", "detail": "Войдите в Ozon через Bridge."})
     if _ANTIBOT_BLOCKED:
         return JSONResponse({
             "signed_in": False,
@@ -495,8 +550,11 @@ async def status_route(request: Request):
 
 async def challenge_open_route(request: Request):
     """Open Ozon once in the add-on's own persistent Chromium after an explicit user click."""
-    global _LAST_OZON_REQUEST_AT
+    global _LAST_OZON_REQUEST_AT, _ANTIBOT_BLOCKED, _MANUAL_REVIEW
+    _ANTIBOT_BLOCKED = True
+    _MANUAL_REVIEW = True
     try:
+        _save_antibot_guard()
         def open_browser():
             browser_session = get_session()
             try:
@@ -602,20 +660,19 @@ async def challenge_verify_route(request: Request):
             return JSONResponse({"error": "Проверка Ozon ещё отображается", "diagnostics": result}, status_code=409)
         if not result["signed_in"]:
             return JSONResponse({"error": "Страница открылась, но авторизация не подтверждена", "diagnostics": result}, status_code=409)
-        _clear_antibot_guard()
-        # Exactly one upstream refresh is allowed after the user confirms the manual challenge.
-        refreshed = await _run_ozon(lambda: get_session().refresh())
+        # Keep the pause in place until the manual check is confirmed.
+        refreshed = await _run_ozon(lambda: get_session().refresh(), allow_when_blocked=True)
         if not refreshed:
             _OZON_STATE.update({"state": "auth_expired", "checked_at": time.time(), "diagnostics": result})
             _save_ozon_state()
             return JSONResponse({"error": "Проверка пройдена, но Ozon не подтвердил действующую сессию", "diagnostics": result}, status_code=409)
+        _confirm_session()
         return JSONResponse({"ok": True, "signed_in": True, "user_id": result["user_id"], "diagnostics": result})
     except Exception as err:
         return JSONResponse({"error": str(err)[:300]}, status_code=503)
 
 async def retry_ozon_route(request: Request):
     """After an explicit click, open the saved Chromium session for manual review."""
-    _clear_antibot_guard()
     response = await challenge_open_route(request)
     try:
         payload = json.loads(response.body.decode("utf-8"))
@@ -658,6 +715,9 @@ async def delete_profile_route(request: Request):
                 _LOGIN_LAST_ATTEMPT = None
                 _LOGIN_LAST_ATTEMPT_AT = 0.0
                 _LOGIN_GUARD_FILE.unlink(missing_ok=True)
+                _reset_favorites_cache()
+                _OZON_STATE.update(state="auth_expired", login_required=True, checked_at=time.time(), diagnostics={})
+                _save_ozon_state()
                 _DATA.mkdir(parents=True, exist_ok=True)
             return JSONResponse({
                 "ok": True,
@@ -792,7 +852,9 @@ async def login_code(request: Request):
                     "error": error_text or "Ozon не подтвердил вход. Запросите новый код только после проверки состояния."
                 }, status_code=400)
             payload = _dump(result)
-            if result.signed_in:
+            if _signed_in(result) is True:
+                _reset_favorites_cache()
+                _confirm_session()
                 _LOGIN_PENDING = None
                 _LOGIN_PENDING_AT = 0.0
                 _save_login_guard()
@@ -958,11 +1020,16 @@ async def match_route(request: Request):
             # Favorites are served from a persistent local snapshot and refreshed at most every 30 minutes.
             favorite_items = await _get_favorites_cached()
         except Exception as err:
-            if "antibot challenge not passed" in str(err).casefold():
+            if _ANTIBOT_BLOCKED or _OZON_STATE.get("login_required") or _login_pending():
                 raise
-            _LOGGER.warning("Ozon favorites read failed during Fresh matching: %s", err)
+            _LOGGER.warning("Ozon favorites read failed during Fresh matching (%s)", type(err).__name__)
             favorite_items = []
 
+        first_only = body.get("first_only") is True
+        favorites_by_sku = {
+            str(item.get("sku", "")).strip(): item
+            for item in favorite_items if isinstance(item, dict)
+        }
         output = []
         for name in clean_names:
             # One Fresh search per item, limited to its first 20 cards.
@@ -981,77 +1048,84 @@ async def match_route(request: Request):
             ]
             relevant = [(score, item) for score, item in relevant if score >= 0.6]
 
-            # Search tiles do not include ratings. Read each relevant product
-            # card through the rate-limited Ozon gate, then rank by rating first.
-            rated_relevant = []
+            # Only exact Fresh SKUs with a relevant current title can win.
+            # When the caller only needs one result, check favorites first.
+            favorite_scores = {}
+            for _, item in relevant:
+                sku = str(item.sku).strip()
+                favorite = favorites_by_sku.get(sku)
+                if favorite:
+                    title = favorite.get("title")
+                    score = _similarity(name, title)
+                    if score >= 0.6 and _is_primary_grocery_match(name, title):
+                        favorite_scores[sku] = score
+            relevant.sort(key=lambda pair: favorite_scores.get(str(pair[1].sku).strip(), 0), reverse=True)
+
+            rated = []
+            pack_info = {}
+            favorite_sku = None
             for score, item in relevant:
-                sku = str(getattr(item, "sku", "")).strip()
+                sku = str(item.sku).strip()
                 rating = None
-                if sku.isdigit():
-                    try:
-                        card = await _run_ozon(lambda sku=sku: catalog.product_details(sku))
-                        rating = getattr(card, "rating", None)
-                    except AntibotPausedError:
+                try:
+                    card = await _run_ozon(lambda sku=sku: catalog.product_details(sku))
+                    if getattr(card, "available", None) is False:
+                        continue
+                    if first_only and card is not None:
+                        pack_info[sku] = {
+                            "sku": sku,
+                            "title": getattr(card, "title", None),
+                            "characteristics": _dump(getattr(card, "characteristics", [])),
+                        }
+                    rating = getattr(card, "rating", None)
+                except AntibotPausedError:
+                    raise
+                except Exception as err:
+                    if _ANTIBOT_BLOCKED or _OZON_STATE.get("login_required") or _login_pending():
                         raise
-                    except Exception as err:
-                        _LOGGER.warning("Could not read Fresh product rating for SKU %s: %s", sku, err)
-                rated_relevant.append((rating, score, item))
-            rated_relevant.sort(
-                key=lambda entry: (
-                    entry[0] is not None,
-                    entry[0] if entry[0] is not None else -1,
-                    entry[1],
-                ),
+                    _LOGGER.warning("Could not read Fresh rating for SKU %s (%s)", sku, type(err).__name__)
+                if sku in favorite_scores and favorite_sku is None:
+                    favorite_sku = sku
+                    if first_only:
+                        break
+                    continue
+                rated.append((rating, score, item))
+            rated.sort(
+                key=lambda row: (row[0] is not None, row[0] if row[0] is not None else -1, row[1]),
                 reverse=True,
             )
-            relevant = [(score, item) for _, score, item in rated_relevant]
-
-            # A favorite can win only if its exact SKU was independently found
-            # through the Fresh-only category search above.
-            fresh_skus = set(found_by_sku)
-            favorite_matches = [
-                (_similarity(name, item.get("title") if isinstance(item, dict) else item.title), item)
-                for item in favorite_items
-                if (item.get("title") if isinstance(item, dict) else getattr(item, "title", None))
-                and str(item.get("sku", "") if isinstance(item, dict) else getattr(item, "sku", "")).strip() in fresh_skus
-                and _similarity(name, item.get("title") if isinstance(item, dict) else item.title) >= 0.6
-                and _is_primary_grocery_match(name, item.get("title") if isinstance(item, dict) else item.title)
-            ]
-            favorite_matches.sort(key=lambda pair: pair[0], reverse=True)
-
-            candidates = []
-            source = "ozon_fresh_category"
-            if favorite_matches:
-                favorite = favorite_matches[0][1]
-                favorite_sku = str(favorite.get("sku", "") if isinstance(favorite, dict) else getattr(favorite, "sku", "")).strip()
-                candidates.append(favorite)
-                source = "ozon_fresh_favorites"
-                relevant = [
-                    (score, item) for score, item in relevant
-                    if str(getattr(item, "sku", "")).strip() != favorite_sku
-                ]
-            candidates.extend(item for _, item in relevant[:20 - len(candidates)])
+            candidates = [found_by_sku[favorite_sku]] if favorite_sku else []
+            candidates.extend(item for _, _, item in rated)
+            candidates = candidates[:1 if first_only else 20]
+            source = "ozon_fresh_favorites" if favorite_sku else "ozon_fresh_category"
             output.append({
                 "query": name,
                 "source": source,
-                "favorite_match": bool(favorite_matches),
+                "favorite_match": bool(favorite_sku),
                 "search_variants": [name],
                 "candidates": [_dump(item) for item in candidates],
             })
+            if first_only and candidates:
+                output[-1]["selected_pack"] = pack_info.get(str(candidates[0].sku).strip())
         return JSONResponse({"matches": output, "count": len(output)})
     except AntibotPausedError as err:
         _LOGGER.info("Ozon item matching skipped locally; no Ozon request sent: %s", err)
         return JSONResponse({"error": str(err), "request_sent_to_ozon": False}, status_code=423)
     except Exception as err:
-        _LOGGER.warning("Ozon item matching failed: %s", err)
+        _LOGGER.warning("Ozon item matching failed (%s)", type(err).__name__)
         return JSONResponse({"error": str(err)}, status_code=503)
 
 
 async def recovery_status_route(request: Request):
     """Expose the local circuit-breaker state without contacting Ozon."""
+    state = _OZON_STATE.get("state", "unknown")
+    if _login_pending():
+        state = "login_pending"
+    elif _OZON_STATE.get("login_required"):
+        state = "auth_expired"
     return JSONResponse({
         "antibot_blocked": _ANTIBOT_BLOCKED,
-        "state": _OZON_STATE.get("state", "unknown"),
+        "state": state,
         "checked_at": _OZON_STATE.get("checked_at", 0),
     })
 
@@ -1138,26 +1212,17 @@ async def _automatic_antibot_recovery():
     """Probe the existing browser session occasionally; never solve or bypass a challenge."""
     while True:
         await asyncio.sleep(_ANTIBOT_RECOVERY_INTERVAL_SECONDS)
-        if not _ANTIBOT_BLOCKED:
+        if not _ANTIBOT_BLOCKED or _MANUAL_REVIEW or _login_pending() or _OZON_STATE.get("login_required"):
             continue
         try:
             result = await _run_ozon(
                 session.session_status,
                 allow_when_blocked=True,
             )
-            signed_in = (
-                bool(result.get("signed_in", False))
-                if isinstance(result, dict)
-                else bool(getattr(result, "signed_in", False))
-            )
-            if signed_in:
-                _clear_antibot_guard()
-                _OZON_STATE.update({
-                    "state": "authenticated",
-                    "checked_at": time.time(),
-                    "diagnostics": {},
-                })
-                _save_ozon_state()
+            if _MANUAL_REVIEW or _login_pending():
+                continue
+            if _signed_in(result) is True:
+                _confirm_session()
                 _LOGGER.warning(
                     "Ozon session recovered automatically; Bridge antibot lock cleared"
                 )

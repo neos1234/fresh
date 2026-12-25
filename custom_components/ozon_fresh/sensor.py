@@ -31,6 +31,10 @@ class OzonFreshStatusSensor(CoordinatorEntity, SensorEntity):
         """Return the account session state."""
         if not self.coordinator.data:
             return "Нет связи"
+        if self.coordinator.data.get("antibot_blocked"):
+            return "Требуется проверка Ozon"
+        if self.coordinator.data.get("state") == "login_pending":
+            return "Ожидается код входа"
         return "Авторизован" if self.coordinator.data.get("signed_in") else "Нужен вход"
 
     @property

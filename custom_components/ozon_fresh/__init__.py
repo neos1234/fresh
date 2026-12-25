@@ -8,8 +8,8 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .api import OzonFreshApi
-from .automation import async_start_shopping_list_sync
+from .api import OzonFreshApi, cart_change_confirmed
+from .automation import _parse_request, async_start_shopping_list_sync
 from .const import CONF_API_TOKEN, CONF_BRIDGE_URL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,16 +49,17 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         if not entry.data.get(CONF_BRIDGE_URL) or not entry.data.get(CONF_API_TOKEN):
             raise HomeAssistantError("Откройте настройки интеграции и выберите «Перенастроить», затем вставьте URL и токен из аддона.")
         api = OzonFreshApi(hass, entry.data.get(CONF_BRIDGE_URL, ""), entry.data.get(CONF_API_TOKEN, ""))
-        matches = await api.async_preview_items([item["summary"] for item in items])
+        queries = [_parse_request(item["summary"])[0] for item in items]
+        matches = await api.async_preview_items(queries)
 
         return {
             "entity_id": entity_id,
             "count": len(items),
             "items": items,
             "matches": matches.get("matches", []),
-            "ozon_search_performed": True,
+            "ozon_search_performed": any(queries),
             "cart_changed": False,
-            "message": "Предпросмотр готов. Сначала проверено избранное, затем выполнен поиск по рейтингу. Корзина не изменялась.",
+            "message": "Предпросмотр готов. Действие предпросмотра не изменяет корзину.",
         }
 
     hass.services.async_register(
@@ -78,7 +79,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         # Check the live cart first: set_cart_quantity is a setter, but a
         # duplicate guard also avoids touching an item already present.
         cart_data = await api.async_cart()
-        cart_items = cart_data.get("items", []) if isinstance(cart_data, dict) else []
+        cart_items = cart_data.get("items")
+        if not isinstance(cart_items, list) or (
+            isinstance(cart_data.get("total_items"), int) and len(cart_items) < cart_data["total_items"]
+        ):
+            raise HomeAssistantError("Не удалось прочитать всю корзину. Добавление отменено.")
         existing = next(
             (
                 item for item in cart_items
@@ -98,13 +103,14 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
         selected = [{"sku": sku, "quantity": call.data["quantity"]}]
         result = await api.async_add_to_cart(selected)
+        added = cart_change_confirmed(result, sku)
         return {
             "result": result,
             "sku": sku,
             "already_in_cart": False,
-            "added": True,
+            "added": added,
             "order_placed": False,
-            "message": "Ответ Ozon получен. Заказ не оформлялся.",
+            "message": "Товар добавлен. Заказ не оформлялся." if added else "Ozon не подтвердил добавление товара.",
         }
 
     async def async_get_product_details(call: ServiceCall) -> dict:
